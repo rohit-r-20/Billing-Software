@@ -549,6 +549,24 @@ class DatabaseManager:
             logger.info(f"PostgreSQL restore from {backup_path} should be performed using standard psql / pg_restore.")
             return True
 
+    def verify_database_integrity(self, file_path: Optional[Union[Path, str]] = None) -> bool:
+        """Verifies database integrity using PRAGMA integrity_check for SQLite."""
+        target = Path(file_path) if file_path else (self.db_path if self.is_sqlite else None)
+        if self.is_sqlite and target:
+            if not target.exists():
+                raise FileNotFoundError(f"Database file not found: {target}")
+            conn = sqlite3.connect(str(target))
+            try:
+                cur = conn.cursor()
+                cur.execute("PRAGMA integrity_check;")
+                res = cur.fetchone()
+                if not res or res[0] != "ok":
+                    raise ValueError(f"Integrity check failed for {target}: {res}")
+                return True
+            finally:
+                conn.close()
+        return True
+
 
 class _DatabaseManagerProxy:
     """

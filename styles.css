@@ -5272,12 +5272,14 @@ html, body {
   justify-content: center;
   align-items: flex-start;
   padding: 24px;
-  overflow-y: auto;
+  overflow: auto;
 }
 
 .preview-scroll-container {
   display: flex;
   justify-content: center;
+  align-items: flex-start;
+  min-width: min-content;
   width: 100%;
 }
 
@@ -5290,63 +5292,167 @@ html, body {
   box-sizing: border-box;
   overflow: hidden;
   margin: 0 auto;
-  max-width: 100%;
+  flex-shrink: 0;
 }
 
-/* A4 Page Layout */
+/* A4 Page Layout (Exact ISO 216 A4 Portrait: 210mm x 297mm, Balanced 3-Band Full-Page Composition) */
 .pos-invoice-sheet.sheet-a4 {
-  width: 720px;
-  max-width: 720px;
-  min-height: 980px;
-  padding: 28px 32px;
+  width: 210mm;
+  max-width: 210mm;
+  min-height: 297mm;
+  padding: 10mm;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: visible;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: #0f172a;
 }
 
 .pos-invoice-sheet.sheet-a4.orientation-landscape {
-  width: 980px;
-  max-width: 980px;
-  min-height: 720px;
-  padding: 24px 32px;
+  width: 297mm;
+  max-width: 297mm;
+  min-height: 210mm;
+  padding: 8mm 10mm;
+  display: flex;
+  flex-direction: column;
 }
 
-/* A5 Half Page Layout */
+/* A4 & A5 Full-Page Balanced 3-Band Regions (Controlled Table + Flush GST + Bottom-Anchored Footer) */
+.a4-fullpage-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.a4-product-table-region {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* Controlled A4 Portrait product table height (~38% of 277mm printable height = 105mm) */
+.a4-product-table-region.a4-controlled-table {
+  min-height: 105mm;
+}
+
+/* Controlled A5 Portrait product table height (~32% of 194mm printable height = 62mm) */
+.a4-product-table-region.a5-controlled-table {
+  min-height: 62mm;
+}
+
+.a4-col-guides {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 0;
+  box-sizing: border-box;
+}
+
+.a4-product-table-region table {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.a4-product-table-region thead {
+  display: table-header-group;
+}
+
+.a4-product-table-region tbody tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.a4-bottom-region {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  margin-top: 0;
+  padding-top: 0;
+  box-sizing: border-box;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.a4-footer-anchored {
+  margin-top: auto;
+  padding-top: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.a4-footer-anchored.a4-footer-box-min > div {
+  min-height: 36mm;
+}
+
+.a4-footer-anchored.a5-footer-box-min > div {
+  min-height: 26mm;
+}
+
+/* A5 Half Page Layout (Exact ISO 216 A5: 148mm x 210mm, 8mm margins -> 132mm x 194mm printable) */
 .pos-invoice-sheet.sheet-a5 {
-  width: 520px;
-  max-width: 520px;
-  min-height: 720px;
-  padding: 18px 20px;
+  width: 148mm;
+  max-width: 148mm;
+  min-height: 210mm;
+  padding: 8mm;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: visible;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: #0f172a;
-  font-size: 10px;
+  font-size: 8.5px;
 }
 
 .pos-invoice-sheet.sheet-a5.orientation-landscape {
-  width: 720px;
-  max-width: 720px;
-  min-height: 520px;
-  padding: 18px 24px;
+  width: 210mm;
+  max-width: 210mm;
+  min-height: 148mm;
+  padding: 8mm;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: visible;
 }
 
-/* Thermal 80mm Layout */
+/* Thermal 80mm Layout (Exact physical 80mm roll, 4mm hardware side margins -> 72mm printable) */
 .pos-invoice-sheet.sheet-thermal-80 {
-  width: 310px;
-  max-width: 310px;
-  padding: 12px 10px;
+  width: 80mm;
+  max-width: 80mm;
+  padding: 4mm;
+  box-sizing: border-box;
   font-family: "Courier New", Courier, monospace;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 10.5px;
+  line-height: 1.38;
   color: #000000;
 }
 
-/* Thermal 58mm Layout */
+/* Thermal 58mm Layout (Exact physical 58mm roll, 5mm hardware side margins -> 48mm printable) */
 .pos-invoice-sheet.sheet-thermal-58 {
-  width: 226px;
-  max-width: 226px;
-  padding: 10px 8px;
+  width: 58mm;
+  max-width: 58mm;
+  padding: 3.5mm 5mm;
+  box-sizing: border-box;
   font-family: "Courier New", Courier, monospace;
-  font-size: 9.5px;
-  line-height: 1.35;
+  font-size: 9px;
+  line-height: 1.32;
   color: #000000;
 }
 
@@ -5595,46 +5701,83 @@ html, body {
     border: none !important;
     margin: 0 auto !important;
     page-break-after: avoid !important;
-    overflow: hidden !important;
+    overflow: visible !important;
     box-sizing: border-box !important;
   }
 
   .pos-invoice-sheet.sheet-a4 {
-    width: 100% !important;
+    width: 210mm !important;
     max-width: 210mm !important;
-    min-height: auto !important;
+    min-height: 296mm !important;
     padding: 10mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: visible !important;
+  }
+
+  .a4-product-table-region.a4-controlled-table {
+    min-height: 105mm !important;
+  }
+
+  .a4-product-table-region.a5-controlled-table {
+    min-height: 62mm !important;
   }
 
   .pos-invoice-sheet.sheet-a4.orientation-landscape {
+    width: 297mm !important;
     max-width: 297mm !important;
+    min-height: 209mm !important;
     padding: 8mm 10mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  .a4-product-table-region thead {
+    display: table-header-group !important;
+  }
+
+  .a4-product-table-region tbody tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .a4-bottom-region {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 
   .pos-invoice-sheet.sheet-a5 {
-    width: 100% !important;
+    width: 148mm !important;
     max-width: 148mm !important;
-    min-height: auto !important;
-    padding: 7mm !important;
+    min-height: 209mm !important;
+    padding: 8mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: visible !important;
   }
 
   .pos-invoice-sheet.sheet-a5.orientation-landscape {
+    width: 210mm !important;
     max-width: 210mm !important;
-    padding: 6mm 8mm !important;
+    min-height: auto !important;
+    padding: 8mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: visible !important;
   }
 
   .pos-invoice-sheet.sheet-thermal-80 {
     width: 80mm !important;
     max-width: 80mm !important;
-    padding: 2mm !important;
-    font-size: 11px !important;
+    padding: 4mm !important;
+    font-size: 10.5px !important;
   }
 
   .pos-invoice-sheet.sheet-thermal-58 {
     width: 58mm !important;
     max-width: 58mm !important;
-    padding: 1.5mm !important;
-    font-size: 9.5px !important;
+    padding: 3.5mm 5mm !important;
+    font-size: 9px !important;
   }
 
   .thermal-paper-pre {
@@ -5777,6 +5920,106 @@ html, body {
 .config-ribbon {
   background: #1e293b !important;
   border-bottom: 2px solid #334155 !important;
+}
+
+/* Standardized Configuration Toolbar & Action Buttons */
+.config-toolbar-actions,
+.bill-vch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.config-ribbon .btn-action,
+.bill-vch-actions .btn-action,
+.config-preview-header .btn-action,
+.bill-preview-toolbar .btn-action {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  box-sizing: border-box;
+}
+
+.config-ribbon .btn-action.secondary-btn,
+.bill-vch-actions .btn-action.secondary-btn,
+.config-preview-header .btn-action.secondary-btn,
+.bill-preview-toolbar .btn-action.secondary-btn {
+  background: #334155;
+  color: #f1f5f9;
+  border: 1px solid #475569;
+}
+
+.config-ribbon .btn-action.secondary-btn:hover:not(:disabled),
+.bill-vch-actions .btn-action.secondary-btn:hover:not(:disabled),
+.config-preview-header .btn-action.secondary-btn:hover:not(:disabled),
+.bill-preview-toolbar .btn-action.secondary-btn:hover:not(:disabled) {
+  background: #475569;
+  border-color: #64748b;
+}
+
+.config-ribbon .btn-action.primary-btn,
+.bill-vch-actions .btn-action.primary-btn {
+  background: #2563eb;
+  color: #ffffff;
+  border: 1px solid #1d4ed8;
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.35);
+}
+
+.config-ribbon .btn-action.primary-btn:hover:not(:disabled),
+.bill-vch-actions .btn-action.primary-btn:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-action.btn-danger-outline {
+  background: rgba(220, 38, 38, 0.12);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.btn-action.btn-danger-outline:hover:not(:disabled) {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+}
+
+.btn-action:disabled,
+.btn-action.is-loading {
+  opacity: 0.55;
+  cursor: wait;
+  pointer-events: none;
+}
+
+.btn-preview-refresh {
+  height: 26px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+}
+
+.preview-source-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  white-space: nowrap;
+}
+
+.preview-source-pill.is-saved-invoice {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.4);
 }
 
 .config-mode-pill {
@@ -6008,16 +6251,110 @@ html, body {
 .config-body-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: 480px 1fr;
+  grid-template-columns: minmax(410px, 455px) 1fr;
   overflow: hidden;
 }
 
 /* Left Form Column */
 .config-form-column {
-  background: #ffffff;
+  background: #f8fafc;
   border-right: 1px solid #cbd5e1;
-  padding: 16px 20px;
+  padding: 14px 18px;
   overflow-y: auto;
+}
+
+.config-form-column .group-box {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 12px 14px;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+.config-form-column .group-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #1e3a8a;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 0 6px;
+}
+
+.config-form-column .comp-field-row-split {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.config-form-column .split-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.config-form-column .split-item > label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  margin: 0;
+}
+
+.config-form-column input[type="number"],
+.config-form-column input[type="text"],
+.config-form-column select {
+  width: 100%;
+  height: 32px;
+  padding: 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+.config-form-column input:focus,
+.config-form-column select:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+}
+
+.config-form-column .sub-label {
+  font-size: 10px;
+  color: #64748b;
+  line-height: 1.25;
+}
+
+.config-form-column .orientation-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.config-form-column .orientation-buttons .btn-orientation {
+  height: 32px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 8px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1120px) {
+  .config-body-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .config-form-column {
+    border-right: none;
+    border-bottom: 1px solid #cbd5e1;
+    overflow-y: visible;
+  }
 }
 
 .paper-panel {
@@ -6100,25 +6437,27 @@ html, body {
 
 /* Right Live Preview Column */
 .config-preview-column {
-  background: #475569;
+  background: #334155;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .config-preview-header {
-  background: #334155;
-  border-bottom: 1px solid #1e293b;
-  padding: 8px 16px;
+  background: #1e293b;
+  border-bottom: 1px solid #0f172a;
+  padding: 8px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .preview-title-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
 }
 
 .preview-title-icon {
@@ -6126,7 +6465,7 @@ html, body {
 }
 
 .preview-title-text {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 800;
   color: #f8fafc;
   text-transform: uppercase;
@@ -6135,25 +6474,37 @@ html, body {
 
 .preview-meta-wrap {
   display: flex;
+  align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .preview-meta-pill {
   font-size: 10px;
   font-weight: 700;
-  background: #1e293b;
-  color: #94a3b8;
-  padding: 2px 8px;
+  background: #0f172a;
+  color: #cbd5e1;
+  padding: 3px 8px;
   border-radius: 4px;
+  border: 1px solid #334155;
 }
 
 .config-preview-viewport {
   flex: 1;
   overflow: auto;
-  padding: 24px;
+  padding: 18px 20px;
   display: flex;
   align-items: flex-start;
   justify-content: center;
+  background: #334155;
+}
+
+.shared-preview-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  width: 100%;
+  min-width: min-content;
 }
 
 /* Sheet Preview (A4 / A5) */
@@ -6736,6 +7087,14 @@ html, body {
   background: #0f172a;
 }
 
+/* Zoom wrapper sized strictly to scaled sheet dimensions — prevents phantom oversized preview container! */
+.preview-zoom-sizer {
+  position: relative;
+  margin: 0 auto;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
 /* Simulated Invoice Sheet (A4 & A5) */
 .invoice-preview-sheet {
   background: #ffffff;
@@ -6747,7 +7106,7 @@ html, body {
   flex-direction: column;
   transition: all 0.2s ease;
   font-family: system-ui, -apple-system, sans-serif;
-  transform-origin: top center;
+  transform-origin: top left;
 }
 
 /* Simulated Thermal Receipt */

@@ -23,7 +23,8 @@ from services.traditional_auth_service import session_registry
 from core.configuration import config
 
 
-TRAD_COMPANY_ID = "71b91c79-91d6-4712-938e-025176ccd13a"
+# Retrieve actual CORP01 company ID from traditional database
+TRAD_COMPANY_ID = "3b020fc0-8a4e-4159-bdec-63da09f9f0b4"
 
 
 @pytest.fixture

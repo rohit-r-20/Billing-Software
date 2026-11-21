@@ -1598,9 +1598,15 @@ class BackendBridge(QObject):
             selected_printer = printer_name or "Default System Printer"
 
             # Pre-generate format artifacts if needed
-            if "a4" in format_name or "a5" in format_name:
-                out_file = config.DATA_DIR / "invoices" / f"Invoice_{vch['vch_no']}.pdf"
-                printing_service.generate_pdf_invoice(vch, out_file)
+            if "a4" in format_name or "a5" in format_name or "thermal" in format_name:
+                out_file = config.DATA_DIR / "invoices" / f"Invoice_{vch['vch_no']}_{format_name}.pdf"
+                printing_service.generate_pdf_invoice(
+                    vch,
+                    out_file,
+                    paper_format=format_name,
+                    company_id=auth_cid,
+                    copies=copy_count,
+                )
 
             # Audit print job
             with billing_service.db.get_connection() as conn:
@@ -1731,6 +1737,7 @@ class BackendBridge(QObject):
     ) -> str:
         """
         Phase 3: Exports an actual saved voucher record to a standalone PDF file.
+        Supports A4, A5, Thermal 80mm, Thermal 58mm, and Custom paper formats natively.
         """
         try:
             auth_cid = self._require_authorized_company(company_id)
@@ -1745,6 +1752,44 @@ class BackendBridge(QObject):
             return json.dumps(res)
         except Exception as e:
             logger.error(f"Error in exportVoucherPdf: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, str, str, str, result=str)
+    def exportVoucherPdfWithOptions(
+        self,
+        company_id: str,
+        voucher_type: str,
+        voucher_id: str,
+        paper_format: str,
+        orientation: str,
+        options_json: str,
+        target_path: str,
+        billing_mode: str
+    ) -> str:
+        """
+        Exports an authoritative voucher PDF respecting selected paper format (A4, A5,
+        Thermal 80mm, Thermal 58mm, Custom), orientation, copy designation, and copy count.
+        """
+        try:
+            auth_cid = self._require_authorized_company(company_id)
+            opts = json.loads(options_json) if options_json else {}
+            res = voucher_print_service.export_pdf(
+                company_id=auth_cid,
+                voucher_type=voucher_type,
+                voucher_id=voucher_id,
+                output_path=target_path if target_path else None,
+                paper_format=paper_format or "a4",
+                billing_mode=billing_mode or "traditional",
+                orientation=orientation or None,
+                custom_width_mm=opts.get("custom_width_mm"),
+                custom_height_mm=opts.get("custom_height_mm"),
+                copy_designation=opts.get("copy_designation"),
+                copies=int(opts.get("copies") or 1),
+                extra_copy_designation=opts.get("extra_copy_designation"),
+            )
+            return json.dumps(res)
+        except Exception as e:
+            logger.error(f"Error in exportVoucherPdfWithOptions: {e}")
             return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(str, str, str, str, str, int, str, result=str)
@@ -1801,6 +1846,107 @@ class BackendBridge(QObject):
             return json.dumps({"success": True, "data": rec})
         except Exception as e:
             logger.error(f"Error in getVoucherPrintDetails: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, int, str, bool, str, result=str)
+    def printVoucherWithCopies(
+        self,
+        company_id: str,
+        voucher_type: str,
+        voucher_id: str,
+        paper_format: str,
+        printer_name: str,
+        copies: int,
+        copy_designations_json: str,
+        is_reprint: bool,
+        billing_mode: str = "traditional",
+    ) -> str:
+        """
+        Prints or reprints a saved voucher with explicit three-copy designation rules:
+        Copy 1 = ORIGINAL COPY, Copy 2 = DUPLICATE COPY, Copy 3 = TRIPLICATE COPY.
+        Copies > 3 require explicit designations in copy_designations_json.
+        Strictly read-only with respect to transactions, stock, voucher numbers, and ledgers.
+        """
+        try:
+            auth_cid = self._require_authorized_company(company_id)
+            parsed_designations = None
+            single_designation = None
+            extra_designation = None
+            if copy_designations_json and copy_designations_json.strip():
+                try:
+                    raw = json.loads(copy_designations_json)
+                    if isinstance(raw, list):
+                        parsed_designations = [str(x).strip() for x in raw if x and str(x).strip()]
+                    elif isinstance(raw, dict):
+                        single_designation = raw.get("copy_designation")
+                        parsed_designations = raw.get("copy_designations")
+                        extra_designation = raw.get("extra_copy_designation")
+                    elif isinstance(raw, str) and raw.strip():
+                        single_designation = raw.strip()
+                except Exception:
+                    single_designation = copy_designations_json.strip()
+
+            res = voucher_print_service.print_voucher(
+                company_id=auth_cid,
+                voucher_type=voucher_type,
+                voucher_id=voucher_id,
+                paper_format=paper_format,
+                printer_name=printer_name,
+                copies=copies,
+                is_reprint=bool(is_reprint),
+                billing_mode=billing_mode or "traditional",
+                copy_designation=single_designation,
+                copy_designations=parsed_designations,
+                extra_copy_designation=extra_designation,
+            )
+            return json.dumps(res)
+        except Exception as e:
+            logger.error(f"Error in printVoucherWithCopies: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, str, result=str)
+    def previewVoucherWithCopy(
+        self,
+        company_id: str,
+        voucher_type: str,
+        voucher_id: str,
+        paper_format: str,
+        copy_designation: str,
+        billing_mode: str = "traditional",
+    ) -> str:
+        """
+        Previews an authoritative voucher with an explicit copy designation label
+        (ORIGINAL COPY, DUPLICATE COPY, TRIPLICATE COPY, or custom).
+        """
+        try:
+            auth_cid = self._require_authorized_company(company_id)
+            res = voucher_print_service.preview_voucher(
+                company_id=auth_cid,
+                voucher_type=voucher_type,
+                voucher_id=voucher_id,
+                paper_format=paper_format or "a4",
+                billing_mode=billing_mode or "traditional",
+                copy_designation=copy_designation or None,
+            )
+            return json.dumps(res)
+        except Exception as e:
+            logger.error(f"Error in previewVoucherWithCopy: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, result=str)
+    def getVoucherPrintHistory(
+        self,
+        company_id: str,
+        voucher_type: str,
+        voucher_id: str,
+    ) -> str:
+        """Returns recorded print/reprint copy designation history for a voucher."""
+        try:
+            auth_cid = self._require_authorized_company(company_id)
+            hist = voucher_print_service.get_print_history(auth_cid, voucher_type, voucher_id)
+            return json.dumps({"success": True, "data": hist})
+        except Exception as e:
+            logger.error(f"Error in getVoucherPrintHistory: {e}")
             return json.dumps({"success": False, "error": str(e)})
 
     # --- Paper Configuration (Phase 1) ---
@@ -1981,7 +2127,23 @@ class BackendBridge(QObject):
         comp_id = None
         branch_id = None
         if mode == "traditional":
-            if self._traditional_session:
+            if self._traditional_session and self._traditional_session.company_id:
+                comp_id = self._traditional_session.company_id
+                branch_id = self._traditional_session.branch_id
+            elif self._authenticated_session and self._authenticated_session.get("company_id"):
+                comp_id = self._authenticated_session.get("company_id")
+                branch_id = self._authenticated_session.get("branch_id")
+            else:
+                with traditional_db_manager.read_session_scope() as session:
+                    from db.traditional_models import Company
+                    comp = session.query(Company).first()
+                    if comp:
+                        comp_id = comp.id
+        else:
+            if self._authenticated_session and self._authenticated_session.get("company_id"):
+                comp_id = self._authenticated_session.get("company_id")
+                branch_id = self._authenticated_session.get("branch_id")
+            elif self._traditional_session and self._traditional_session.company_id:
                 comp_id = self._traditional_session.company_id
                 branch_id = self._traditional_session.branch_id
             else:
@@ -1990,9 +2152,110 @@ class BackendBridge(QObject):
                     comp = session.query(Company).first()
                     if comp:
                         comp_id = comp.id
-        else:
-            comp_id = self._authenticated_session.get("company_id", "COMP0001") if self._authenticated_session else "COMP0001"
+            if not comp_id:
+                comp_id = "COMP0001"
         return comp_id, branch_id
+
+    @pyqtSlot(str, str, result=str)
+    def getLatestSavedInvoiceForPreview(self, voucher_type: str, billing_mode: str) -> str:
+        """
+        Read-only helper for Paper Configuration and Bill Layout Configuration previews.
+        Returns the active company's actual details plus the latest committed invoice record
+        (if one exists) so Configuration previews display the exact real GST invoice layout
+        without ever modifying transactions, stock, or accounting records.
+        """
+        try:
+            mode = (billing_mode or "traditional").lower()
+            vt = (voucher_type or "sales_invoice").strip().lower()
+            comp_id, _branch_id = self._resolve_company_and_branch(mode)
+            if not comp_id:
+                return json.dumps({"success": True, "has_saved_invoice": False, "data": None, "company_details": {}})
+
+            comp_details = bill_layout_service.get_company_details(comp_id)
+            latest_vch = None
+
+            if vt == "sales_invoice":
+                if mode == "fast_billing":
+                    try:
+                        with billing_service.db.get_connection() as conn:
+                            cur = conn.cursor()
+                            cur.execute(
+                                "SELECT id FROM sales_vouchers WHERE company_id = ? ORDER BY created_at DESC LIMIT 1;",
+                                (comp_id,),
+                            )
+                            row = cur.fetchone()
+                            if row:
+                                latest_vch = voucher_print_service.get_voucher_record(comp_id, "sales_invoice", row[0], "fast_billing")
+                    except Exception as fb_err:
+                        logger.debug(f"No fast billing invoice found for preview: {fb_err}")
+
+                if latest_vch is None:
+                    try:
+                        from db.traditional_models import SaleInvoice
+                        traditional_db_manager.ensure_initialized()
+                        with traditional_db_manager.read_session_scope() as session:
+                            rec = (
+                                session.query(SaleInvoice)
+                                .filter(SaleInvoice.company_id == comp_id)
+                                .order_by(SaleInvoice.created_at.desc())
+                                .first()
+                            )
+                            if rec:
+                                latest_vch = voucher_print_service.get_voucher_record(comp_id, "sales_invoice", rec.id, "traditional")
+                    except Exception as tr_err:
+                        logger.debug(f"No traditional sales invoice found for preview: {tr_err}")
+            elif vt == "sales_return":
+                try:
+                    with billing_service.db.get_connection() as conn:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "SELECT id FROM sales_returns WHERE company_id = ? ORDER BY created_at DESC LIMIT 1;",
+                            (comp_id,),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            latest_vch = voucher_print_service.get_voucher_record(comp_id, "sales_return", row[0], mode)
+                except Exception as sr_err:
+                    logger.debug(f"No sales return found for preview: {sr_err}")
+            elif vt == "purchase_invoice":
+                try:
+                    from services.purchase_service import purchase_service
+                    with purchase_service.db.get_connection() as conn:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "SELECT id FROM purchase_vouchers WHERE company_id = ? ORDER BY created_at DESC LIMIT 1;",
+                            (comp_id,),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            latest_vch = voucher_print_service.get_voucher_record(comp_id, "purchase_invoice", row[0], mode)
+                except Exception as pi_err:
+                    logger.debug(f"No purchase invoice found for preview: {pi_err}")
+            elif vt == "purchase_return":
+                try:
+                    from services.purchase_service import purchase_service
+                    with purchase_service.db.get_connection() as conn:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "SELECT id FROM purchase_returns WHERE company_id = ? ORDER BY created_at DESC LIMIT 1;",
+                            (comp_id,),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            latest_vch = voucher_print_service.get_voucher_record(comp_id, "purchase_return", row[0], mode)
+                except Exception as pr_err:
+                    logger.debug(f"No purchase return found for preview: {pr_err}")
+
+            return json.dumps({
+                "success": True,
+                "has_saved_invoice": latest_vch is not None,
+                "data": latest_vch,
+                "invoice": latest_vch,
+                "company_details": comp_details,
+            }, default=str)
+        except Exception as e:
+            logger.error(f"Error loading preview invoice data: {e}")
+            return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(str, str, result=str)
     def getBillLayoutConfig(self, voucher_type: str, billing_mode: str) -> str:
@@ -2005,8 +2268,16 @@ class BackendBridge(QObject):
 
             if mode == "traditional":
                 cfg = bill_layout_service.get_layout_config(comp_id, voucher_type, branch_id)
+                if cfg.get("is_default") and not cfg.get("header_config", {}).get("show_logo"):
+                    fast_cfg = bill_layout_service.get_fast_layout_config(comp_id, voucher_type)
+                    if not fast_cfg.get("is_default"):
+                        cfg = fast_cfg
             else:
                 cfg = bill_layout_service.get_fast_layout_config(comp_id, voucher_type)
+                if cfg.get("is_default") and not cfg.get("header_config", {}).get("show_logo"):
+                    trad_cfg = bill_layout_service.get_layout_config(comp_id, voucher_type, branch_id)
+                    if not trad_cfg.get("is_default"):
+                        cfg = trad_cfg
             return json.dumps({"success": True, "data": cfg})
         except Exception as e:
             logger.error(f"Error getting bill layout config: {e}")
@@ -2024,8 +2295,20 @@ class BackendBridge(QObject):
 
             if mode == "traditional":
                 res = bill_layout_service.save_layout_config(comp_id, voucher_type, data, branch_id)
+                # Keep Fast Billing in sync so Fast Billing preview/PDF immediately sees the saved layout & logo
+                try:
+                    bill_layout_service.save_fast_layout_config(comp_id, voucher_type, data)
+                    if comp_id != "COMP0001":
+                        bill_layout_service.save_fast_layout_config("COMP0001", voucher_type, data)
+                except Exception as sync_err:
+                    logger.warning(f"Could not sync fast layout config: {sync_err}")
             else:
                 res = bill_layout_service.save_fast_layout_config(comp_id, voucher_type, data)
+                # If traditional company exists, keep traditional DB in sync
+                try:
+                    bill_layout_service.save_layout_config(comp_id, voucher_type, data, branch_id)
+                except Exception as sync_err:
+                    logger.debug(f"Could not sync traditional layout config: {sync_err}")
             return json.dumps({"success": True, "data": res})
         except Exception as e:
             logger.error(f"Error saving bill layout config: {e}")
@@ -2043,8 +2326,23 @@ class BackendBridge(QObject):
             sec = section.strip() if section else None
             if mode == "traditional":
                 res = bill_layout_service.reset_layout_config(comp_id, voucher_type, section=sec, branch_id=branch_id)
+                try:
+                    if not sec:
+                        bill_layout_service.reset_fast_layout_config(comp_id, voucher_type)
+                        if comp_id != "COMP0001":
+                            bill_layout_service.reset_fast_layout_config("COMP0001", voucher_type)
+                    else:
+                        bill_layout_service.save_fast_layout_config(comp_id, voucher_type, res)
+                        if comp_id != "COMP0001":
+                            bill_layout_service.save_fast_layout_config("COMP0001", voucher_type, res)
+                except Exception:
+                    pass
             else:
                 res = bill_layout_service.reset_fast_layout_config(comp_id, voucher_type)
+                try:
+                    bill_layout_service.reset_layout_config(comp_id, voucher_type, section=sec, branch_id=branch_id)
+                except Exception:
+                    pass
             return json.dumps({"success": True, "data": res})
         except Exception as e:
             logger.error(f"Error resetting bill layout config: {e}")
@@ -2061,8 +2359,18 @@ class BackendBridge(QObject):
 
             if mode == "traditional":
                 res = bill_layout_service.duplicate_layout_config(comp_id, from_voucher_type, to_voucher_type, branch_id=branch_id)
+                try:
+                    bill_layout_service.duplicate_fast_layout_config(comp_id, from_voucher_type, to_voucher_type)
+                    if comp_id != "COMP0001":
+                        bill_layout_service.duplicate_fast_layout_config("COMP0001", from_voucher_type, to_voucher_type)
+                except Exception:
+                    pass
             else:
                 res = bill_layout_service.duplicate_fast_layout_config(comp_id, from_voucher_type, to_voucher_type)
+                try:
+                    bill_layout_service.duplicate_layout_config(comp_id, from_voucher_type, to_voucher_type, branch_id=branch_id)
+                except Exception:
+                    pass
             return json.dumps({"success": True, "data": res})
         except Exception as e:
             logger.error(f"Error duplicating bill layout config: {e}")

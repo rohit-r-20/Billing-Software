@@ -44,6 +44,7 @@ scratch/
 !.env.staging.example
 
 # Python testing and tooling
+py.py
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

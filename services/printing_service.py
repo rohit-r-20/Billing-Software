@@ -12,7 +12,14 @@ from core.logging_config import logger
 
 class PrintingService:
     @staticmethod
-    def format_thermal_receipt(voucher_data: Dict[str, Any], width_mm: int = 80, company_id: Optional[str] = None, voucher_type: Optional[str] = None) -> str:
+    def format_thermal_receipt(
+        voucher_data: Dict[str, Any],
+        width_mm: int = 80,
+        company_id: Optional[str] = None,
+        voucher_type: Optional[str] = None,
+        copy_designation: Optional[str] = None,
+        copies: int = 1,
+    ) -> str:
         """
         Formats a clean, aligned thermal receipt text stream suitable for 58mm or 80mm printers.
         Integrates Phase 1 Paper Settings and Phase 2 Bill Layout Configuration when available.
@@ -25,7 +32,10 @@ class PrintingService:
                 return bill_layout_service.format_invoice_thermal(
                     voucher_data=voucher_data,
                     company_id=cid,
-                    voucher_type=vt
+                    voucher_type=vt,
+                    paper_format="thermal-58" if width_mm == 58 else "thermal-80",
+                    copy_designation=copy_designation,
+                    copies=copies,
                 )
             except Exception as e:
                 logger.warning(f"Error compiling thermal layout, falling back to legacy format: {e}")
@@ -128,7 +138,9 @@ class PrintingService:
         output_path: Path,
         paper_format: str = "a4",
         company_id: Optional[str] = None,
-        voucher_type: Optional[str] = None
+        voucher_type: Optional[str] = None,
+        copy_designation: Optional[str] = None,
+        copies: int = 1,
     ) -> Path:
         """
         Generates an Invoice PDF combining Phase 1 Paper Settings and Phase 2 Bill Layout Configurations.
@@ -143,7 +155,9 @@ class PrintingService:
                     company_id=cid,
                     voucher_type=vt,
                     paper_format=paper_format,
-                    output_path=output_path
+                    output_path=output_path,
+                    copy_designation=copy_designation,
+                    copies=copies,
                 )
                 if res.get("success") and res.get("file_path"):
                     return Path(res["file_path"])
@@ -169,8 +183,8 @@ class PrintingService:
         styles = getSampleStyleSheet()
         elements = []
 
-        comp_name = voucher_data.get("company_name", "ANTI MATRIX").upper()
-        gstin = voucher_data.get("company_gstin", "33AAAPL1234F1Z1")
+        comp_name = (voucher_data.get("company_name") or "").upper()
+        gstin = (voucher_data.get("company_gstin") or "").strip()
         vch_no = voucher_data.get("vch_no", "001")
         vch_date = voucher_data.get("vch_date", "")
         party = voucher_data.get("party_name", "CASH")
@@ -218,14 +232,14 @@ class PrintingService:
 
         items_table = Table(table_rows, colWidths=[30, 210, 45, 45, 60, 50, 80])
         items_table.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#1e40af")),
-            ('TEXTCOLOR', (0,0), (-1,0), colors.whitesmoke),
+            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#ffffff")),
+            ('TEXTCOLOR', (0,0), (-1,0), colors.HexColor("#000000")),
             ('ALIGN', (0,0), (0,-1), 'CENTER'),
             ('ALIGN', (2,0), (-1,-1), 'RIGHT'),
             ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
             ('FONTSIZE', (0,0), (-1,-1), 9),
             ('BOTTOMPADDING', (0,0), (-1,-1), 5),
-            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#cbd5e1")),
+            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#000000")),
         ]))
         elements.append(items_table)
         elements.append(Spacer(1, 14))
@@ -242,10 +256,11 @@ class PrintingService:
         sum_table = Table(summary_rows, colWidths=[100, 100], hAlign='RIGHT')
         sum_table.setStyle(TableStyle([
             ('FONTNAME', (0,-1), (-1,-1), 'Helvetica-Bold'),
-            ('TEXTCOLOR', (0,-1), (-1,-1), colors.HexColor("#047857")),
+            ('TEXTCOLOR', (0,-1), (-1,-1), colors.HexColor("#000000")),
             ('FONTSIZE', (0,-1), (-1,-1), 11),
             ('ALIGN', (0,0), (-1,-1), 'RIGHT'),
-            ('LINEBELOW', (0,-1), (-1,-1), 1.5, colors.HexColor("#047857")),
+            ('LINEABOVE', (0,-1), (-1,-1), 1.5, colors.HexColor("#000000")),
+            ('LINEBELOW', (0,-1), (-1,-1), 1.5, colors.HexColor("#000000")),
         ]))
         elements.append(sum_table)
 
