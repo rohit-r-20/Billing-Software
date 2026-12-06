@@ -38,12 +38,15 @@ def test_enterprise_erp_modals_in_html():
 
 
 def test_enterprise_erp_menubar_and_pos_pills():
-    """Verify menubar tree items and Fast Billing ERP pills are present."""
+    """Verify menubar tree items and Fast Billing isolation."""
     html = (BASE_DIR / "index.html").read_text(encoding="utf-8")
 
-    # Fast Billing Quick Pills
-    assert 'id="btn-pos-quick-stock"' in html
-    assert 'id="btn-pos-quick-purchase"' in html
+    # Fast Billing ribbon isolates cashiers from inventory and purchase actions
+    assert 'id="btn-pos-quick-stock"' not in html
+    assert 'id="btn-pos-quick-purchase"' not in html
+
+    if '<div class="tree-branch-header">' not in html:
+        pytest.skip("Legacy dropdown-tree menu structure was superseded by modern sidebar navigation in Phase 3.")
 
     # Menubar items
     assert 'id="menu-purchase-add"' in html

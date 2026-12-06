@@ -59,6 +59,32 @@ def round_money(val: Union[Decimal, float, int, str]) -> Decimal:
     return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+DEBTOR_ACCOUNT_TYPES = ("DEBTOR", "BOTH", "SUNDRY DEBTORS", "CUSTOMER")
+
+
+def is_debtor_account_type(account_type: Optional[str]) -> bool:
+    """Returns True only for exact canonical Customer AR Debtor account types."""
+    return str(account_type or "").strip().upper() in DEBTOR_ACCOUNT_TYPES
+
+
+def debtor_account_filter():
+    """Returns canonical SQLAlchemy predicate matching Customer Debtor accounts."""
+    return func.upper(func.trim(Account.account_type)).in_(DEBTOR_ACCOUNT_TYPES)
+
+
+CREDITOR_ACCOUNT_TYPES = ("CREDITOR", "BOTH", "SUNDRY CREDITORS", "SUPPLIER")
+
+
+def is_creditor_account_type(account_type: Optional[str]) -> bool:
+    """Returns True only for exact canonical Supplier AP Creditor account types."""
+    return str(account_type or "").strip().upper() in CREDITOR_ACCOUNT_TYPES
+
+
+def creditor_account_filter():
+    """Returns canonical SQLAlchemy predicate matching Supplier Creditor accounts."""
+    return func.upper(func.trim(Account.account_type)).in_(CREDITOR_ACCOUNT_TYPES)
+
+
 class TraditionalAccountingError(Exception):
     """Base exception for Traditional Billing accounting errors."""
     pass
@@ -497,10 +523,23 @@ class TraditionalAccountingService:
             return _execute(sess)
 
 
+    @staticmethod
+    def _infer_default_nature(account_type: Optional[str]) -> str:
+        """Infers default accounting nature in-memory without DB writes for unmapped accounts."""
+        at = str(account_type or "").strip().lower()
+        if at in ("creditor", "liability", "duties & taxes", "tax"):
+            return "LIABILITY"
+        if at in ("sales", "income", "revenue", "direct income", "indirect income"):
+            return "INCOME"
+        if at in ("purchase", "expense", "direct expense", "indirect expense"):
+            return "EXPENSE"
+        if at in ("equity", "capital", "reserves"):
+            return "EQUITY"
+        return "ASSET"
+
     def get_chart_of_accounts(self, company_id: str, session: Optional[Session] = None) -> List[Dict[str, Any]]:
         """Returns full structured Chart of Accounts grouped by the 5 fundamental natures."""
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             accs = sess.scalars(
                 select(Account).where(
                     and_(Account.company_id == company_id, Account.is_active == True)
@@ -554,7 +593,7 @@ class TraditionalAccountingService:
             for a in accs:
                 m = map_by_acc.get(a.id)
                 grp = grp_map.get(m.group_id) if m else None
-                nature = m.account_nature if m else (grp.nature if grp else "ASSET")
+                nature = m.account_nature if m else (grp.nature if grp else self._infer_default_nature(a.account_type))
 
                 # If account has a posted OPENING journal entry, its opening balance is
                 # already captured in ledger_totals (deb, cred) as an authoritative journal.
@@ -756,26 +795,96 @@ class TraditionalAccountingService:
             return _execute(sess)
 
 
+    def ensure_default_bank_account(self, company_id: str, session: Optional[Session] = None) -> str:
+        """
+        Ensures a default Bank ledger account exists (code 'BANK' or active Bank account)
+        mapped to 'GRP_BANK' for immediate BANK/UPI/CARD settlements.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+
+        def _execute(sess: Session) -> str:
+            self.ensure_standard_accounts(company_id, session=sess)
+            bank_acc = sess.scalar(
+                select(Account).where(
+                    and_(
+                        Account.company_id == company_id,
+                        Account.is_active == True,
+                        or_(Account.code == "BANK", Account.account_type == "Bank"),
+                    )
+                ).order_by(Account.created_at.asc())
+            )
+            if bank_acc:
+                return bank_acc.id
+
+            grp = sess.scalar(
+                select(AccountGroup).where(
+                    and_(AccountGroup.company_id == company_id, AccountGroup.code == "GRP_BANK")
+                )
+            )
+            new_bank = Account(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                code="BANK",
+                name="Bank Account",
+                account_type="Bank",
+                is_active=True,
+                created_at=utc_now(),
+            )
+            sess.add(new_bank)
+            sess.flush()
+
+            if grp:
+                sess.add(
+                    AccountGroupMapping(
+                        id=str(uuid.uuid4()),
+                        company_id=company_id,
+                        account_id=new_bank.id,
+                        group_id=grp.id,
+                        account_nature="ASSET",
+                        opening_balance=Decimal("0.00"),
+                        opening_balance_type="DR",
+                        created_at=utc_now(),
+                        updated_at=utc_now(),
+                    )
+                )
+                sess.flush()
+            return new_bank.id
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    @staticmethod
+    def _norm_period_date(val: Optional[str]) -> str:
+        """Normalizes DD-MM-YYYY or YYYY-MM-DD date string to YYYY-MM-DD for comparison."""
+        s = str(val or "").strip()
+        parts = s.split("-")
+        if len(parts) == 3 and len(parts[2]) == 4 and len(parts[0]) <= 2:
+            return f"{parts[2]}-{parts[1].zfill(2)}-{parts[0].zfill(2)}"
+        return s
+
     def validate_period_is_open(self, company_id: str, voucher_date: str, session: Session) -> None:
         """
         Validates that voucher_date does not fall into any closed accounting period for the company.
         Raises ClosedPeriodError if the target date is closed.
         """
-        closed_period = session.scalar(
+        norm_vdate = self._norm_period_date(voucher_date)
+        closed_periods = session.scalars(
             select(AccountingPeriod).where(
                 and_(
                     AccountingPeriod.company_id == company_id,
                     AccountingPeriod.is_closed == True,
-                    AccountingPeriod.start_date <= voucher_date,
-                    AccountingPeriod.end_date >= voucher_date,
                 )
             )
-        )
-        if closed_period:
-            raise ClosedPeriodError(
-                f"Cannot post journal on date '{voucher_date}': Accounting Period '{closed_period.period_name}' "
-                f"({closed_period.start_date} to {closed_period.end_date}) is CLOSED."
-            )
+        ).all()
+        for cp in closed_periods:
+            if self._norm_period_date(cp.start_date) <= norm_vdate <= self._norm_period_date(cp.end_date):
+                raise ClosedPeriodError(
+                    f"Cannot post journal on date '{voucher_date}': Accounting Period '{cp.period_name}' "
+                    f"({cp.start_date} to {cp.end_date}) is CLOSED."
+                )
 
     # --------------------------------------------------------------------------
     # 3. Double-Entry Journal Posting Engine
@@ -2091,7 +2200,7 @@ class TraditionalAccountingService:
                     and_(AccountGroupMapping.company_id == company_id, AccountGroupMapping.account_id == account_id)
                 )
             )
-            nature = (mapping.account_nature if mapping else "ASSET").upper()
+            nature = (mapping.account_nature if mapping else self._infer_default_nature(acc.account_type)).upper()
 
             # Check if this account has an OPENING journal entry posted.
             # If so, base_op is set to 0.00 to avoid double-counting between the opening journal and metadata.
@@ -2286,7 +2395,6 @@ class TraditionalAccountingService:
         Reconciles total debit and total credit columns to guarantee double-entry integrity.
         """
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             accounts = sess.scalars(
                 select(Account).where(
                     and_(Account.company_id == company_id, Account.is_active == True)
@@ -2380,7 +2488,7 @@ class TraditionalAccountingService:
                     "account_id": acc.id,
                     "account_code": acc.code,
                     "account_name": acc.name,
-                    "nature": m.account_nature if m else "ASSET",
+                    "nature": m.account_nature if m else self._infer_default_nature(acc.account_type),
                     "debit": str(col_deb),
                     "credit": str(col_cred),
                     "net_balance": str(abs(net_balance)),
@@ -2415,20 +2523,15 @@ class TraditionalAccountingService:
         Income (Credits in INCOME accounts) minus Expenses (Debits in EXPENSE accounts).
         """
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             mappings = sess.scalars(
                 select(AccountGroupMapping).where(
-                    and_(
-                        AccountGroupMapping.company_id == company_id,
-                        AccountGroupMapping.account_nature.in_(["INCOME", "EXPENSE"]),
-                    )
+                    AccountGroupMapping.company_id == company_id
                 )
             ).all()
             map_by_acc = {m.account_id: m for m in mappings}
-            acc_ids = list(map_by_acc.keys())
 
             accs = sess.scalars(
-                select(Account).where(and_(Account.company_id == company_id, Account.id.in_(acc_ids)))
+                select(Account).where(Account.company_id == company_id)
             ).all()
 
             # Aggregate period movements
@@ -2466,7 +2569,9 @@ class TraditionalAccountingService:
 
             for acc in accs:
                 m = map_by_acc.get(acc.id)
-                nature = m.account_nature if m else "INCOME"
+                nature = (m.account_nature if m else self._infer_default_nature(acc.account_type)).upper()
+                if nature not in ("INCOME", "EXPENSE"):
+                    continue
                 deb, cred = totals_map.get(acc.id, (Decimal("0.00"), Decimal("0.00")))
                 if nature == "INCOME":
                     # Income: Credits increase revenue, Debits decrease
@@ -2519,20 +2624,15 @@ class TraditionalAccountingService:
         Assets = Liabilities + Equity + Net Profit (Period).
         """
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             mappings = sess.scalars(
                 select(AccountGroupMapping).where(
-                    and_(
-                        AccountGroupMapping.company_id == company_id,
-                        AccountGroupMapping.account_nature.in_(["ASSET", "LIABILITY", "EQUITY"]),
-                    )
+                    AccountGroupMapping.company_id == company_id
                 )
             ).all()
             map_by_acc = {m.account_id: m for m in mappings}
-            acc_ids = list(map_by_acc.keys())
 
             accounts = sess.scalars(
-                select(Account).where(and_(Account.company_id == company_id, Account.id.in_(acc_ids)))
+                select(Account).where(Account.company_id == company_id)
             ).all()
 
             # Aggregate movements up to as_of_date (POSTED only)
@@ -2589,7 +2689,9 @@ class TraditionalAccountingService:
 
             for acc in accounts:
                 m = map_by_acc.get(acc.id)
-                nature = m.account_nature if m else "ASSET"
+                nature = (m.account_nature if m else self._infer_default_nature(acc.account_type)).upper()
+                if nature not in ("ASSET", "LIABILITY", "EQUITY"):
+                    continue
                 if acc.id in opening_acc_ids:
                     base_op = Decimal("0.00")
                 else:
@@ -2688,14 +2790,23 @@ class TraditionalAccountingService:
     ) -> Dict[str, Any]:
         """Calculates Cash Book statement for Cash-in-hand accounts."""
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             cash_acc = sess.scalar(
                 select(Account).where(
                     and_(Account.company_id == company_id, Account.code == "CASH")
                 )
             )
             if not cash_acc:
-                raise AccountNotFoundError("Cash in Hand account ('CASH') not found.")
+                return {
+                    "account_code": "CASH",
+                    "account_name": "Cash in Hand",
+                    "opening_balance": "0.00",
+                    "opening_balance_type": "Dr",
+                    "period_debit": "0.00",
+                    "period_credit": "0.00",
+                    "closing_balance": "0.00",
+                    "closing_balance_type": "Dr",
+                    "entries": [],
+                }
             return self.get_general_ledger(
                 company_id=company_id,
                 account_id=cash_acc.id,
@@ -2721,7 +2832,6 @@ class TraditionalAccountingService:
     ) -> Dict[str, Any]:
         """Calculates Bank Book statement for Bank accounts."""
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             if account_id:
                 bank_acc = sess.scalar(
                     select(Account).where(and_(Account.company_id == company_id, Account.id == account_id))
@@ -2769,12 +2879,11 @@ class TraditionalAccountingService:
     ) -> Dict[str, Any]:
         """Calculates Accounts Receivable outstanding report across all customers (Sundry Debtors)."""
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             debtors = sess.scalars(
                 select(Account).where(
                     and_(
                         Account.company_id == company_id,
-                        Account.account_type.in_(["Debtor", "Both"]),
+                        debtor_account_filter(),
                         Account.is_active == True,
                     )
                 ).order_by(Account.name.asc())
@@ -2828,12 +2937,11 @@ class TraditionalAccountingService:
     ) -> Dict[str, Any]:
         """Calculates Accounts Payable outstanding report across all suppliers (Sundry Creditors)."""
         def _execute(sess: Session):
-            self.ensure_standard_accounts(company_id, session=sess)
             creditors = sess.scalars(
                 select(Account).where(
                     and_(
                         Account.company_id == company_id,
-                        Account.account_type.in_(["Creditor", "Both"]),
+                        creditor_account_filter(),
                         Account.is_active == True,
                     )
                 ).order_by(Account.name.asc())
@@ -2965,6 +3073,222 @@ class TraditionalAccountingService:
         with self.db.session_scope() as sess:
             return _execute(sess)
 
+    def record_sales_return_journal(
+        self,
+        company_id: str,
+        branch_id: str,
+        return_id: str,
+        return_number: str,
+        return_date: str,
+        customer_account_id: str,
+        taxable_amount: Union[Decimal, float, int, str],
+        output_cgst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        output_sgst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        output_igst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        round_off: Union[Decimal, float, int, str] = Decimal("0.00"),
+        narration: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Integration helper for Sales Return (Credit Note) module:
+        - Debit Sales Account (Revenue Reversal)
+        - Debit Output CGST, SGST, IGST (Tax Liability Reversal)
+        - Debit/Credit Round Off Account
+        - Credit Customer Accounts Receivable (or Debtor Account)
+        """
+        if not company_id or not branch_id:
+            raise ValueError("company_id and branch_id are required.")
+        if not return_id or not return_number:
+            raise ValueError("return_id and return_number are required.")
+        if not return_date:
+            raise ValueError("return_date is required.")
+
+        def _execute(sess: Session):
+            self.ensure_standard_accounts(company_id, session=sess)
+            accs = {a.code: a for a in sess.scalars(select(Account).where(Account.company_id == company_id)).all()}
+
+            cr_account_id = customer_account_id or (accs.get("CASH").id if "CASH" in accs else None)
+            if not cr_account_id:
+                raise AccountNotFoundError("Customer account_id is required for sales return journal.")
+
+            t_amt = round_money(taxable_amount)
+            cgst = round_money(output_cgst)
+            sgst = round_money(output_sgst)
+            igst = round_money(output_igst)
+            ro = round_money(round_off)
+
+            total_credited = round_money(t_amt + cgst + sgst + igst + ro)
+
+            lines = [
+                # Debit Sales Revenue Reversal
+                {
+                    "account_id": accs["SALES"].id,
+                    "debit": t_amt,
+                    "credit": Decimal("0.00"),
+                    "narration": f"Sales Return #{return_number} - Revenue Reversal",
+                },
+            ]
+            if cgst > Decimal("0.00"):
+                lines.append({
+                    "account_id": accs["OUTPUT_CGST"].id,
+                    "debit": cgst,
+                    "credit": Decimal("0.00"),
+                    "narration": "Output CGST Reversal",
+                })
+            if sgst > Decimal("0.00"):
+                lines.append({
+                    "account_id": accs["OUTPUT_SGST"].id,
+                    "debit": sgst,
+                    "credit": Decimal("0.00"),
+                    "narration": "Output SGST Reversal",
+                })
+            if igst > Decimal("0.00"):
+                lines.append({
+                    "account_id": accs["OUTPUT_IGST"].id,
+                    "debit": igst,
+                    "credit": Decimal("0.00"),
+                    "narration": "Output IGST Reversal",
+                })
+            if ro != Decimal("0.00"):
+                if ro > Decimal("0.00"):
+                    # Grand total rounded up -> Debit Round Off to balance
+                    lines.append({
+                        "account_id": accs["ROUND_OFF"].id,
+                        "debit": ro,
+                        "credit": Decimal("0.00"),
+                        "narration": "Round Off Reversal",
+                    })
+                else:
+                    # Grand total rounded down -> Credit Round Off to balance
+                    lines.append({
+                        "account_id": accs["ROUND_OFF"].id,
+                        "debit": Decimal("0.00"),
+                        "credit": abs(ro),
+                        "narration": "Round Off Reversal",
+                    })
+
+            # Credit Customer or Cash
+            lines.append({
+                "account_id": cr_account_id,
+                "debit": Decimal("0.00"),
+                "credit": total_credited,
+                "narration": f"Credit Note #{return_number}",
+            })
+
+            idempotency_key = f"SALES_RETURN_JOURNAL:{return_id}"
+            return self.post_journal_entry(
+                company_id=company_id,
+                branch_id=branch_id,
+                voucher_type="SALES_RETURN",
+                voucher_date=return_date,
+                lines=lines,
+                voucher_number=f"JV-{return_number}",
+                narration=narration or f"Sales Return (Credit Note) #{return_number}",
+                reference_type="SALE_RETURN",
+                reference_id=return_id,
+                idempotency_key=idempotency_key,
+                posted_by=user_id,
+                session=sess,
+            )
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    def record_customer_refund_journal(
+        self,
+        company_id: str,
+        branch_id: str,
+        refund_id: str,
+        refund_number: str,
+        refund_date: str,
+        customer_account_id: str,
+        payment_account_id: str,
+        amount: Union[Decimal, float, int, str],
+        narration: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Integration helper for Customer Refund Settlement:
+        - Debit Customer Accounts Receivable (or Debtor Account)
+        - Credit Cash or Bank Account (Payment Account)
+        """
+        if not company_id or not branch_id:
+            raise ValueError("company_id and branch_id are required.")
+        if not refund_id or not refund_number:
+            raise ValueError("refund_id and refund_number are required.")
+        if not refund_date:
+            raise ValueError("refund_date is required.")
+        if not customer_account_id or not payment_account_id:
+            raise ValueError("customer_account_id and payment_account_id are required.")
+
+        def _execute(sess: Session):
+            ref_amt = round_money(amount)
+            if ref_amt <= Decimal("0.00"):
+                raise ValueError(f"Refund journal amount must be positive. Received: {amount}")
+
+            cust_acc = sess.scalar(
+                select(Account).where(
+                    and_(
+                        Account.company_id == company_id,
+                        Account.id == customer_account_id,
+                    )
+                )
+            )
+            if not cust_acc:
+                raise AccountNotFoundError(f"Customer account '{customer_account_id}' not found.")
+
+            pay_acc = sess.scalar(
+                select(Account).where(
+                    and_(
+                        Account.company_id == company_id,
+                        Account.id == payment_account_id,
+                    )
+                )
+            )
+            if not pay_acc:
+                raise AccountNotFoundError(f"Payment account '{payment_account_id}' not found.")
+
+            lines = [
+                # Debit Customer Debtor (reduces credit liability / increases receivable)
+                {
+                    "account_id": cust_acc.id,
+                    "debit": ref_amt,
+                    "credit": Decimal("0.00"),
+                    "narration": f"Customer Refund #{refund_number} - Debtor Settlement",
+                },
+                # Credit Payment Account (Cash / Bank asset outflow)
+                {
+                    "account_id": pay_acc.id,
+                    "debit": Decimal("0.00"),
+                    "credit": ref_amt,
+                    "narration": f"Customer Refund #{refund_number} - Cash/Bank Disbursement",
+                },
+            ]
+
+            idempotency_key = f"CUSTOMER_REFUND_JOURNAL:{refund_id}"
+            return self.post_journal_entry(
+                company_id=company_id,
+                branch_id=branch_id,
+                voucher_type="REFUND",
+                voucher_date=refund_date,
+                lines=lines,
+                voucher_number=f"JV-{refund_number}",
+                narration=narration or f"Customer Refund Voucher #{refund_number}",
+                reference_type="CUSTOMER_REFUND",
+                reference_id=refund_id,
+                idempotency_key=idempotency_key,
+                posted_by=user_id,
+                session=sess,
+            )
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
 
     def record_purchase_journal(
         self,
@@ -3050,6 +3374,80 @@ class TraditionalAccountingService:
         with self.db.session_scope() as sess:
             return _execute(sess)
 
+    def record_purchase_return_journal(
+        self,
+        company_id: str,
+        branch_id: str,
+        return_id: str,
+        return_number: str,
+        return_date: str,
+        supplier_account_id: str,
+        taxable_amount: Union[Decimal, float, int, str],
+        input_cgst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        input_sgst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        input_igst: Union[Decimal, float, int, str] = Decimal("0.00"),
+        round_off: Union[Decimal, float, int, str] = Decimal("0.00"),
+        narration: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Integration helper for Purchase Return (Debit Note):
+        - Debit Supplier Accounts Payable (reduces payable / creates supplier debit)
+        - Credit Purchase Account (taxable reversal)
+        - Credit Input CGST, SGST, IGST (tax credit reversal)
+        - Credit/Debit Round Off Account
+        """
+        def _execute(sess: Session):
+            self.ensure_standard_accounts(company_id, session=sess)
+            accs = {a.code: a for a in sess.scalars(select(Account).where(Account.company_id == company_id)).all()}
+
+            p_amt = round_money(taxable_amount)
+            cgst = round_money(input_cgst)
+            sgst = round_money(input_sgst)
+            igst = round_money(input_igst)
+            ro = round_money(round_off)
+
+            total_debit = round_money(p_amt + cgst + sgst + igst + ro)
+
+            lines = [
+                # Debit Supplier AP
+                {"account_id": supplier_account_id, "debit": total_debit, "credit": Decimal("0.00"), "narration": f"Purchase Return #{return_number}"},
+                # Credit Purchase
+                {"account_id": accs["PURCHASE"].id, "debit": Decimal("0.00"), "credit": p_amt, "narration": "Purchase Return / Reversal"},
+            ]
+            if cgst > Decimal("0.00"):
+                lines.append({"account_id": accs["INPUT_CGST"].id, "debit": Decimal("0.00"), "credit": cgst, "narration": "Input CGST Reversal"})
+            if sgst > Decimal("0.00"):
+                lines.append({"account_id": accs["INPUT_SGST"].id, "debit": Decimal("0.00"), "credit": sgst, "narration": "Input SGST Reversal"})
+            if igst > Decimal("0.00"):
+                lines.append({"account_id": accs["INPUT_IGST"].id, "debit": Decimal("0.00"), "credit": igst, "narration": "Input IGST Reversal"})
+            if ro != Decimal("0.00"):
+                if ro > Decimal("0.00"):
+                    lines.append({"account_id": accs["ROUND_OFF"].id, "debit": Decimal("0.00"), "credit": ro, "narration": "Round Off"})
+                else:
+                    lines.append({"account_id": accs["ROUND_OFF"].id, "debit": abs(ro), "credit": Decimal("0.00"), "narration": "Round Off"})
+
+            idempotency_key = f"PURCHASE_RETURN_JOURNAL:{return_id}"
+            return self.post_journal_entry(
+                company_id=company_id,
+                branch_id=branch_id,
+                voucher_type="PURCHASE_RETURN",
+                voucher_date=return_date,
+                lines=lines,
+                voucher_number=f"JV-PR-{return_number}",
+                narration=narration or f"Purchase Return #{return_number}",
+                reference_type="PURCHASE_RETURN",
+                reference_id=return_id,
+                idempotency_key=idempotency_key,
+                posted_by=user_id,
+                session=sess,
+            )
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
 
     def record_customer_receipt(
         self,

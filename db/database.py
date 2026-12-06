@@ -536,7 +536,10 @@ class DatabaseManager:
                 safety_copy = self.backup_database(config.BACKUP_DIR / "pre_restore_safety")
                 logger.info(f"Pre-restore safety snapshot saved to {safety_copy}")
 
-            dest_conn = self.get_connection()
+            # Dispose pooled SQLAlchemy connections before replacing/restoring SQLite file (critical on Windows)
+            self.dispose()
+
+            dest_conn = sqlite3.connect(str(self.db_path))
             src_conn = sqlite3.connect(str(backup_path))
             try:
                 src_conn.backup(dest_conn)
@@ -548,6 +551,91 @@ class DatabaseManager:
         else:
             logger.info(f"PostgreSQL restore from {backup_path} should be performed using standard psql / pg_restore.")
             return True
+
+    def verify_database_integrity(
+        self,
+        target_path: Optional[Union[str, Path]] = None,
+        check_foreign_keys: bool = True,
+        raise_on_error: bool = False
+    ) -> bool:
+        """
+        Verifies database physical and relational integrity.
+        For SQLite: executes native PRAGMA integrity_check and PRAGMA foreign_key_check.
+        For PostgreSQL: executes non-destructive connectivity/read validation.
+        Returns True if database passes all integrity checks, False if check fails.
+        If raise_on_error is True, raises appropriate exception on failure.
+        """
+        if self.is_postgres:
+            # Preserve PostgreSQL behavior: non-destructive query without executing SQLite PRAGMAs
+            try:
+                with self.get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT 1 AS alive;")
+                    row = cursor.fetchone()
+                    if not row or row[0] != 1:
+                        if raise_on_error:
+                            raise RuntimeError("PostgreSQL health check failed.")
+                        return False
+                return True
+            except Exception as e:
+                logger.error(f"PostgreSQL integrity verification failed: {e}")
+                if raise_on_error:
+                    raise
+                return False
+
+        # SQLite Verification
+        db_file = Path(target_path) if target_path else self.db_path
+        if not db_file or not db_file.exists():
+            err_msg = f"Database file does not exist: {db_file}"
+            logger.error(err_msg)
+            if raise_on_error:
+                raise FileNotFoundError(err_msg)
+            return False
+
+        conn = None
+        try:
+            conn = sqlite3.connect(
+                f"file:{db_file.resolve()}?mode=ro",
+                uri=True,
+                timeout=10.0
+            )
+            cursor = conn.cursor()
+
+            # 1. PRAGMA integrity_check
+            cursor.execute("PRAGMA integrity_check;")
+            integrity_rows = cursor.fetchall()
+            is_intact = len(integrity_rows) == 1 and integrity_rows[0][0] == "ok"
+            if not is_intact:
+                err_msg = f"SQLite integrity_check failed for {db_file}: {integrity_rows}"
+                logger.error(err_msg)
+                if raise_on_error:
+                    raise sqlite3.DatabaseError(err_msg)
+                return False
+
+            # 2. PRAGMA foreign_key_check
+            if check_foreign_keys:
+                cursor.execute("PRAGMA foreign_key_check;")
+                fk_violations = cursor.fetchall()
+                if fk_violations:
+                    err_msg = f"SQLite foreign_key_check failed for {db_file}: {len(fk_violations)} violations found."
+                    logger.error(err_msg)
+                    if raise_on_error:
+                        raise sqlite3.IntegrityError(err_msg)
+                    return False
+
+            logger.info(f"Database integrity verified successfully for {db_file.name}")
+            return True
+        except Exception as e:
+            logger.error(f"Integrity check failed for {db_file}: {e}")
+            if raise_on_error:
+                raise
+            return False
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 class _DatabaseManagerProxy:

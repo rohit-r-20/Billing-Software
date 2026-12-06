@@ -22,10 +22,18 @@ if _venv_python.exists() and sys.executable != str(_venv_python):
 # (such as containerized CI or unprivileged virtualization) and can be activated
 # by setting QTWEBENGINE_DISABLE_SANDBOX=1 or by passing --no-sandbox in QTWEBENGINE_CHROMIUM_FLAGS.
 existing_flags = os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '')
+_low_mem_flags = [
+    '--disable-logging',
+    '--js-flags=--max-old-space-size=192',
+    '--disk-cache-size=10485760',
+    '--media-cache-size=1048576',
+]
 if os.getenv('QTWEBENGINE_DISABLE_SANDBOX') == '1' and '--no-sandbox' not in existing_flags:
-    os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = f'{existing_flags} --no-sandbox --disable-logging'.strip()
-elif '--disable-logging' not in existing_flags:
-    os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = f'{existing_flags} --disable-logging'.strip()
+    existing_flags = f'{existing_flags} --no-sandbox'.strip()
+for _f in _low_mem_flags:
+    if _f.split('=')[0] not in existing_flags:
+        existing_flags = f'{existing_flags} {_f}'.strip()
+os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = existing_flags
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QMessageBox
@@ -78,17 +86,28 @@ def main():
         logger.error(f"Database connection error: {health.get('error')}")
         # Note: Do not abort ungracefully; allow UI to present diagnostic connection screen if offline
 
-    # 2. Traditional Billing Database Initialization (Local SQLite only)
+    # 2. Traditional Billing Database Initialization (Local SQLite only: initializes fresh DBs, never auto-upgrades existing DBs)
     try:
         from db.traditional_database import traditional_db_manager
         if traditional_db_manager.is_sqlite:
-            logger.info("Initializing Traditional Billing SQLite database schema via Alembic...")
-            traditional_db_manager.run_traditional_migrations()
-            logger.info("Traditional Billing SQLite schema up to date.")
+            logger.info("Verifying Traditional Billing SQLite database schema readiness...")
+            traditional_db_manager.ensure_initialized()
+            logger.info("Traditional Billing SQLite schema verified at head.")
         else:
             logger.info("Traditional Billing target is PostgreSQL; automatic migrations deferred.")
     except Exception as e:
-        logger.error(f"Traditional Billing initialization error: {e}")
+        logger.critical(f"Traditional Billing initialization error: {e}")
+        print(f"\n[FATAL DATABASE INITIALIZATION ERROR]: {e}", file=sys.stderr)
+        if os.getenv("QT_QPA_PLATFORM", "").lower() != "offscreen":
+            try:
+                QMessageBox.critical(
+                    None,
+                    "Database Initialization Error",
+                    f"Traditional Billing database failed to initialize:\n{e}",
+                )
+            except Exception:
+                pass
+        sys.exit(1)
 
     # 3. Launch Main Desktop Window in Maximized State
     try:

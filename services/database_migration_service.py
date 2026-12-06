@@ -17,7 +17,7 @@ from psycopg import sql
 
 from core.configuration import config
 from core.logging_config import logger
-from db.database import db_manager
+from db.database import db_manager, DatabaseManager
 
 
 # Topological order for table insertion (parents before children)
@@ -167,7 +167,8 @@ class DatabaseMigrationService:
         # 3. Ensure Alembic migrations are executed on PostgreSQL
         try:
             logger.info("Ensuring target PostgreSQL schema is up-to-date with Alembic...")
-            db_manager.run_alembic_migrations()
+            target_mgr = DatabaseManager(database_url=self.postgres_url)
+            target_mgr.run_alembic_migrations()
         except Exception as e:
             err = f"Alembic schema migration failed: {e}"
             logger.error(err)

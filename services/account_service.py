@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional
 from db.database import db_manager, DatabaseManager
 from services.company_service import resolve_cached_company_id
+from services.tax_service import to_decimal, round_money
 from core.logging_config import logger
 
 
@@ -136,7 +137,10 @@ class AccountService:
         mobile = (account_data.get("mobile") or "").strip()
         whatsapp = (account_data.get("whatsapp") or "").strip()
         pincode = (account_data.get("pincode") or "").strip()
-        op_bal = float(account_data.get("opBal") or account_data.get("op_bal") or account_data.get("opening_balance") or 0.0)
+        raw_op = account_data.get("opBal") if account_data.get("opBal") is not None else (
+            account_data.get("op_bal") if account_data.get("op_bal") is not None else account_data.get("opening_balance")
+        )
+        op_bal = float(round_money(to_decimal(raw_op, "0.0")))
         op_type = (account_data.get("opType") or account_data.get("op_type") or "Dr").strip()
         bank_name = (account_data.get("bankName") or account_data.get("bank_name") or "").strip()
         bank_acc = (account_data.get("bankAcc") or account_data.get("bank_acc") or "").strip()
@@ -145,9 +149,9 @@ class AccountService:
         notes = (account_data.get("notes") or account_data.get("extra_info") or account_data.get("extraInfo") or "").strip()
         is_active = int(account_data.get("is_active") if "is_active" in account_data else 1)
 
-        # Customer Category (Commercial, Sub-Commercial, Direct Customer)
-        raw_cat = (account_data.get("customerCategory") or account_data.get("customer_category") or "Direct Customer").strip()
-        if raw_cat in ("Commercial", "Sub-Commercial", "Direct Customer"):
+        # Customer Category (Commercial, Sub-Commercial, Direct Customer, or owner-configured custom category)
+        raw_cat = (account_data.get("customerCategory") or account_data.get("customer_category") or "").strip()
+        if raw_cat and len(raw_cat) <= 80:
             cust_cat = raw_cat
         else:
             cust_cat = "Direct Customer"

@@ -41,7 +41,7 @@ def get_file_hash(path: Path) -> Optional[str]:
 TEST_ALIGNMENT_DB_PATH = config.DATA_DIR / "test_invoice_alignment.db"
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def setup_alignment_test_env():
     if TEST_ALIGNMENT_DB_PATH.exists():
         try:
@@ -56,6 +56,9 @@ def setup_alignment_test_env():
     test_core_db = DatabaseManager(f"sqlite:///{TEST_ALIGNMENT_DB_PATH.resolve().as_posix()}")
     test_core_db.run_migrations()
 
+    orig_billing_db = billing_service.db
+    orig_purchase_db = purchase_service.db
+
     billing_service.db = test_core_db
     purchase_service.db = test_core_db
 
@@ -63,6 +66,9 @@ def setup_alignment_test_env():
     traditional_db_manager.ensure_initialized()
 
     yield
+
+    billing_service.db = orig_billing_db
+    purchase_service.db = orig_purchase_db
 
     if TEST_ALIGNMENT_DB_PATH.exists():
         try:

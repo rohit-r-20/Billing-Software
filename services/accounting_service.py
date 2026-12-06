@@ -4,9 +4,11 @@ Manages Chart of Accounts, Double-Entry General Ledger, Day Book,
 Trial Balance, and Profit & Loss statements.
 """
 from datetime import datetime
+from decimal import Decimal
 from typing import Dict, Any, List, Optional
 from db.database import db_manager, DatabaseManager
 from services.company_service import resolve_cached_company_id
+from services.tax_service import to_decimal, round_money
 from core.logging_config import logger
 
 
@@ -60,8 +62,19 @@ class AccountingService:
         Chronological Day Book of all vouchers (Sales, Purchases, Returns)
         posted on a given date.
         """
+        from services.reporting_service import normalize_to_iso_date
+
         actual_comp_id = self._resolve_company_id(company_id)
         target_date = business_date or datetime.now().strftime("%Y-%m-%d")
+        target_iso = normalize_to_iso_date(target_date)
+
+        def _matches_target(row_date: Any) -> bool:
+            if not business_date:
+                return True
+            row_iso = normalize_to_iso_date(row_date)
+            if target_iso and row_iso:
+                return row_iso == target_iso
+            return target_date in str(row_date or "")
 
         vouchers = []
         with self.db.get_connection() as conn:
@@ -78,7 +91,7 @@ class AccountingService:
             """, (actual_comp_id,))
             for r in cursor.fetchall():
                 row = dict(r)
-                if not business_date or target_date in row["date"]:
+                if _matches_target(row["date"]):
                     vouchers.append(row)
 
             # Purchase vouchers
@@ -92,7 +105,7 @@ class AccountingService:
             """, (actual_comp_id,))
             for r in cursor.fetchall():
                 row = dict(r)
-                if not business_date or target_date in row["date"]:
+                if _matches_target(row["date"]):
                     vouchers.append(row)
 
             # Purchase Returns
@@ -106,7 +119,7 @@ class AccountingService:
             """, (actual_comp_id,))
             for r in cursor.fetchall():
                 row = dict(r)
-                if not business_date or target_date in row["date"]:
+                if _matches_target(row["date"]):
                     vouchers.append(row)
 
             # Sales Returns
@@ -120,10 +133,10 @@ class AccountingService:
             """, (actual_comp_id,))
             for r in cursor.fetchall():
                 row = dict(r)
-                if not business_date or target_date in row["date"]:
+                if _matches_target(row["date"]):
                     vouchers.append(row)
 
-        return sorted(vouchers, key=lambda x: str(x.get("date", "")))
+        return sorted(vouchers, key=lambda x: normalize_to_iso_date(x.get("date")) or str(x.get("date", "")))
 
     def get_trial_balance(self, company_id: str) -> Dict[str, Any]:
         """
@@ -146,27 +159,29 @@ class AccountingService:
             rows = cursor.fetchall()
 
         accounts = []
-        grand_debit = 0.0
-        grand_credit = 0.0
+        grand_debit = Decimal("0.00")
+        grand_credit = Decimal("0.00")
         for r in rows:
-            deb = float(r["total_debit"] or 0.0)
-            cred = float(r["total_credit"] or 0.0)
+            deb = round_money(to_decimal(r["total_debit"], "0"))
+            cred = round_money(to_decimal(r["total_credit"], "0"))
             grand_debit += deb
             grand_credit += cred
             accounts.append({
                 "account_name": r["account_name"],
-                "debit": round(deb, 2),
-                "credit": round(cred, 2),
-                "net_balance": round(deb - cred, 2)
+                "debit": float(deb),
+                "credit": float(cred),
+                "net_balance": float(round_money(deb - cred))
             })
 
-        diff = round(abs(grand_debit - grand_credit), 2)
+        grand_debit = round_money(grand_debit)
+        grand_credit = round_money(grand_credit)
+        diff = round_money(abs(grand_debit - grand_credit))
         return {
             "accounts": accounts,
-            "total_debit": round(grand_debit, 2),
-            "total_credit": round(grand_credit, 2),
-            "difference": diff,
-            "is_balanced": diff < 0.01
+            "total_debit": float(grand_debit),
+            "total_credit": float(grand_credit),
+            "difference": float(diff),
+            "is_balanced": diff == Decimal("0.00")
         }
 
 

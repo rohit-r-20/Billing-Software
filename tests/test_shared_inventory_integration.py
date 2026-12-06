@@ -152,6 +152,7 @@ def test_criterion_2_fast_billing_sale_reduces_same_stock():
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_isolated_test_product(COMPANY_ID, branch_id, 40.0)
     bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
 
     # Fast Billing payload structure
     fast_billing_payload = {
@@ -201,6 +202,7 @@ def test_criterion_3_traditional_billing_reflects_fast_billing_deductions():
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_isolated_test_product(COMPANY_ID, branch_id, 60.0)
     bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
 
     # 1. Check stock in Traditional Billing summary view before
     summary_before = inventory_service.get_stock_summary(COMPANY_ID, branch_id, item["name"])
@@ -236,6 +238,7 @@ def test_criterion_4_fast_billing_reflects_traditional_billing_deductions():
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_isolated_test_product(COMPANY_ID, branch_id, 75.0)
     bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
 
     # 1. Fast Billing initial lookup
     stock_before_resp = json.loads(bridge.getAuthoritativeStock(COMPANY_ID, item["id"], branch_id))
@@ -526,6 +529,7 @@ def test_criterion_9_existing_records_intact_and_stock_breakdown_formula():
 
     # Also verify bridge slot returns identical data
     bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
     bridge_resp = json.loads(bridge.getStockBreakdown(COMPANY_ID, item["id"], branch_id))
     assert bridge_resp["success"] is True
     assert bridge_resp["data"]["available_stock"] == 95.0

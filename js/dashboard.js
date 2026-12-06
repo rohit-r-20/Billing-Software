@@ -153,11 +153,11 @@ class DashboardManager {
         dateEl.textContent = now.toLocaleDateString("en-IN", options);
       }
       if (timeEl) {
-        timeEl.textContent = now.toLocaleTimeString("en-IN", { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        timeEl.textContent = now.toLocaleTimeString("en-IN", { hour: '2-digit', minute: '2-digit' });
       }
     };
     updateTime();
-    this.clockInterval = setInterval(updateTime, 1000);
+    this.clockInterval = setInterval(updateTime, 30000);
   }
 
   renderWelcome() {
@@ -611,10 +611,12 @@ class DashboardManager {
       }
     }
 
-    // Activity Tabs Binding
+    // Activity Tabs Binding (idempotent once per persistent button)
     if (typeof document.querySelectorAll === "function") {
       const tabBtns = document.querySelectorAll(".btn-activity-tab");
       tabBtns.forEach(btn => {
+        if (btn.dataset.tabBound) return;
+        btn.dataset.tabBound = "1";
         btn.addEventListener("click", () => {
           const targetTab = btn.getAttribute("data-tab-target");
           tabBtns.forEach(b => b.classList.remove("active"));
@@ -631,6 +633,9 @@ class DashboardManager {
   }
 
   renderQuickActions() {
+    const container = document.getElementById("dashboard-quick-actions-panel");
+    if (!container || container.dataset.rendered === "1") return;
+
     const quickActions = [
       { id: "dash-btn-pos", label: "Fast Billing (POS)", desc: "Quick barcode retail counter", action: () => window.showScreen("view-fast-billing"), icon: "shoppingBag" },
       { id: "dash-btn-sales-add", label: "New Sales Invoice", desc: "Detailed tax invoice entry", action: () => window.showScreen("view-sales-voucher"), icon: "fileText" },
@@ -640,8 +645,7 @@ class DashboardManager {
       { id: "dash-btn-daybook", label: "Financial Day Book", desc: "Audit daily transactions", action: () => window.showScreen("view-day-book"), icon: "barChart3" }
     ];
 
-    const container = document.getElementById("dashboard-quick-actions-panel");
-    if (!container) return;
+    container.dataset.rendered = "1";
 
     let html = "";
     quickActions.forEach(qa => {

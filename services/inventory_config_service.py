@@ -75,7 +75,7 @@ class InventoryConfigService:
         self._fast_storage_path = (
             fast_storage_path
             if fast_storage_path is not None
-            else Path("data/fast_inventory_configurations.json")
+            else config.DATA_DIR / "fast_inventory_configurations.json"
         )
         self.db = db or db_manager
 

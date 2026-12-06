@@ -11,10 +11,18 @@ from pathlib import Path
 # The sandbox bypass (--no-sandbox) is restricted to specialized environments
 # and can be activated by setting QTWEBENGINE_DISABLE_SANDBOX=1 or by passing --no-sandbox in QTWEBENGINE_CHROMIUM_FLAGS.
 existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+_low_mem_flags = [
+    "--disable-logging",
+    "--js-flags=--max-old-space-size=192",
+    "--disk-cache-size=10485760",
+    "--media-cache-size=1048576",
+]
 if os.getenv("QTWEBENGINE_DISABLE_SANDBOX") == "1" and "--no-sandbox" not in existing_flags:
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{existing_flags} --no-sandbox --disable-logging".strip()
-elif "--disable-logging" not in existing_flags:
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{existing_flags} --disable-logging".strip()
+    existing_flags = f"{existing_flags} --no-sandbox".strip()
+for _f in _low_mem_flags:
+    if _f.split("=")[0] not in existing_flags:
+        existing_flags = f"{existing_flags} {_f}".strip()
+os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = existing_flags
 
 from PyQt5.QtCore import QUrl, Qt, QEvent, QTimer
 from PyQt5.QtWidgets import QMainWindow, QApplication, QMessageBox
@@ -132,7 +140,15 @@ class MainWindow(QMainWindow):
 
     def _disable_native_maximize_button(self):
         """Disables native maximize/zoom button functionality while keeping it visible on the window frame."""
+        app = QApplication.instance()
+        platform_name = (app.platformName() or "").strip().lower() if app else ""
+
         if sys.platform == "darwin":
+            if platform_name != "cocoa":
+                logger.debug(
+                    f"Skipping macOS native zoom button hook on non-Cocoa Qt platform '{platform_name}'."
+                )
+                return
             try:
                 import ctypes
                 from ctypes import c_void_p, c_char_p, c_bool, c_ulong
@@ -162,6 +178,11 @@ class MainWindow(QMainWindow):
                 logger.debug(f"macOS zoom button configuration note: {e}")
 
         elif sys.platform == "win32":
+            if platform_name not in ("windows", "direct2d"):
+                logger.debug(
+                    f"Skipping Windows native system menu hook on Qt platform '{platform_name}'."
+                )
+                return
             try:
                 import ctypes
                 hwnd = int(self.winId())

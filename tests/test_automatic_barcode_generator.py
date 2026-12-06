@@ -385,6 +385,7 @@ class TestAutomaticBarcodeGenerator:
     def test_10_desktop_web_bridge_pyqt_slots(self, active_company):
         """Verify BackendBridge pyqtSlots return valid JSON responses for frontend UI integration."""
         bridge = BackendBridge()
+        bridge.authenticateUser("COMP0001", "A", "a")
 
         # 1. generateUniqueBarcode
         gen_raw = bridge.generateUniqueBarcode()

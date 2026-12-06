@@ -31,17 +31,31 @@ from desktop.web_bridge import BackendBridge
 @pytest.fixture(scope="module")
 def active_company():
     """Retrieve or create test company."""
+    db_manager.run_migrations()
     with db_manager.get_connection() as conn:
-        row = conn.execute("SELECT id, name FROM companies LIMIT 1;").fetchone()
+        row = conn.execute("SELECT id, code, name FROM companies WHERE code = 'COMP0001' LIMIT 1;").fetchone()
+        if not row:
+            row = conn.execute("SELECT id, code, name FROM companies LIMIT 1;").fetchone()
         if row:
-            return {"id": row["id"], "name": row["name"]}
+            return {"id": row["id"], "code": row["code"], "name": row["name"]}
         comp_id = str(uuid.uuid4())
         conn.execute("""
             INSERT INTO companies (id, code, name, state)
             VALUES (?, 'TESTCOMP', 'Test Company Ltd', 'Tamilnadu');
         """, (comp_id,))
         conn.commit()
-        return {"id": comp_id, "name": "Test Company Ltd"}
+        return {"id": comp_id, "code": "TESTCOMP", "name": "Test Company Ltd"}
+
+
+@pytest.fixture
+def auth_bridge(active_company):
+    """Provides an authenticated BackendBridge fixture with automatic session cleanup."""
+    bridge = BackendBridge(None)
+    code = active_company.get("code", "COMP0001")
+    auth_resp = json.loads(bridge.authenticateUser(code, "A", "a"))
+    assert auth_resp["success"] is True, f"Authentication failed: {auth_resp.get('error')}"
+    yield bridge
+    bridge.logout()
 
 
 @pytest.fixture(scope="module")
@@ -456,9 +470,19 @@ def test_party_masters_multi_company_isolation(active_company, second_company):
 # ==============================================================================
 # 9. Web Bridge Slots Verification
 # ==============================================================================
-def test_backend_bridge_party_slots(active_company):
+def test_backend_bridge_party_slots(active_company, auth_bridge):
     """Verify that BackendBridge exposes searchCustomers, searchSuppliers, saveAccount, deleteAccount."""
-    bridge = BackendBridge(None)
+    # 1. Unauthenticated calls must remain strictly blocked
+    unauth_bridge = BackendBridge(None)
+    unauth_resp = json.loads(unauth_bridge.saveAccount(active_company["id"], json.dumps({
+        "name": "Unauthenticated Attempt",
+        "account_group": "Sundry Debtors"
+    })))
+    assert unauth_resp["success"] is False
+    assert "Authentication required" in unauth_resp["error"]
+
+    # 2. Authenticated calls succeed
+    bridge = auth_bridge
 
     # Create party via bridge
     party_name = f"Bridge Test Customer {uuid.uuid4().hex[:6]}"

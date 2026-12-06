@@ -1,4 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
+# DEPRECATED / OBSOLETE SPEC: Do NOT use for production or staging builds.
+# Use packaging/pyinstaller.spec (documented in packaging/README.md) instead.
 import sys
 from pathlib import Path
 

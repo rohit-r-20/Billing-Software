@@ -146,7 +146,7 @@ def test_criterion_4_today_sales_history_server_enforced_date():
     for vch in today_sales:
         vch_date = vch.get("vch_date") or ""
         created_at = vch.get("created_at") or ""
-        assert (today_dash in vch_date or today_iso in vch_date or today_iso in created_at), (
+        assert (today_dash in vch_date or today_iso in vch_date or today_iso in str(created_at)), (
             f"Voucher {vch.get('vch_no')} with date {vch_date} is not from today {today_iso}!"
         )
 

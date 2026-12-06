@@ -23,15 +23,27 @@ from services.traditional_auth_service import session_registry
 from core.configuration import config
 
 
-TRAD_COMPANY_ID = "71b91c79-91d6-4712-938e-025176ccd13a"
+def _get_trad_company_id():
+    from services.traditional_company_service import TraditionalCompanyService
+    try:
+        comps = TraditionalCompanyService(traditional_db_manager).list_active_companies()
+        if comps:
+            return comps[0]["id"]
+    except Exception:
+        pass
+    return "be193886-cce2-4755-a43f-c075cdb780cf"
+
+
+TRAD_COMPANY_ID = _get_trad_company_id()
 
 
 @pytest.fixture
 def auth_bridge():
     bridge = BackendBridge()
+    comp_id = _get_trad_company_id()
     token = session_registry.create_session(
         user_id="test-admin-uuid",
-        company_id=TRAD_COMPANY_ID,
+        company_id=comp_id,
         branch_id="test-branch-uuid",
         role_name="Administrator",
         username="ADMIN",
@@ -39,7 +51,8 @@ def auth_bridge():
         company_code="CORP01",
     )
     bridge._traditional_session = session_registry.get_session(token)
-    return bridge
+    yield bridge
+    bridge.logout()
 
 
 def test_supplier_creation_with_valid_company_context(auth_bridge):

@@ -26,3 +26,9 @@ CREATE TABLE IF NOT EXISTS purchase_price_history (
 CREATE INDEX IF NOT EXISTS idx_pph_lookup ON purchase_price_history(company_id, item_id, supplier_id, purchase_date);
 CREATE INDEX IF NOT EXISTS idx_pph_item_date ON purchase_price_history(company_id, item_id, purchase_date);
 CREATE INDEX IF NOT EXISTS idx_pph_voucher ON purchase_price_history(voucher_id);
+
+-- 2. Additive columns for freight, handling, and landed cost
+ALTER TABLE purchase_vouchers ADD COLUMN freight_charges REAL DEFAULT 0.0;
+ALTER TABLE purchase_vouchers ADD COLUMN handling_charges REAL DEFAULT 0.0;
+ALTER TABLE purchase_voucher_items ADD COLUMN landed_cost REAL DEFAULT 0.0;
+

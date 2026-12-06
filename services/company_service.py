@@ -5,7 +5,7 @@ Manages multi-tenant companies, branches, authentication, and configurations.
 import uuid
 from typing import Dict, Any, List, Optional
 from db.database import db_manager, DatabaseManager
-from core.security import hash_password, verify_password
+from core.security import hash_password, verify_password, is_legacy_or_unhashed_password
 from core.logging_config import logger
 
 RECOGNIZED_SYSTEM_ROLES = frozenset({"Administrator", "Store Manager", "Manager", "Cashier"})
@@ -392,6 +392,8 @@ class CompanyService:
         state = data.get("state", "Tamilnadu").strip()
         username = data.get("username", "A").strip()
         pwd = data.get("password", "")
+        if not pwd or not isinstance(pwd, str) or not pwd.strip():
+            raise ValueError("Company administrator password is required.")
         pwd_hash = hash_password(pwd)
 
         comp_id = str(uuid.uuid4())
@@ -415,6 +417,13 @@ class CompanyService:
                 INSERT INTO registers (id, branch_id, code, name)
                 VALUES (?, ?, 'REG01', 'Register 01');
             """, (reg_id, branch_id))
+
+            # Default Godown (Material Centre)
+            godown_id = str(uuid.uuid4())
+            cursor.execute("""
+                INSERT INTO godowns (id, company_id, branch_id, code, name, is_default)
+                VALUES (?, ?, ?, 'MAIN', 'Main Store', 1);
+            """, (godown_id, comp_id, branch_id))
 
             # Default Configuration
             cursor.execute("""
@@ -519,6 +528,63 @@ class CompanyService:
                 allow_neg
             ))
             conn.commit()
+
+    def change_user_password(self, company_id: str, user_id: str, old_password: str, new_password: str) -> bool:
+        """Change password after verifying the existing PBKDF2 hash and rejecting empty/default credentials."""
+        if not company_id or not user_id:
+            raise ValueError("company_id and user_id are required.")
+        if not new_password or not isinstance(new_password, str) or len(new_password.strip()) < 6:
+            raise ValueError("New password must be at least 6 characters.")
+        if new_password.strip().lower() in ("password", "123456", "admin123", "qwerty"):
+            raise ValueError("Weak/default passwords are not permitted.")
+
+        new_hash = hash_password(new_password)
+        with self.db.get_connection() as conn:
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT id, password_hash FROM users WHERE company_id = ? AND id = ?;",
+                (company_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            if not verify_password(row["password_hash"] or "", old_password):
+                raise PermissionError("Current password verification failed.")
+            cur.execute(
+                "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE company_id = ? AND id = ?;",
+                (new_hash, company_id, user_id),
+            )
+            conn.commit()
+        return True
+
+    def migrate_legacy_user_password(self, company_id: str, user_id: str, new_password: str) -> bool:
+        """
+        Explicit migration path for legacy Fast Billing user records that have missing,
+        empty, or plaintext password_hash values. Refuses to overwrite valid PBKDF2 hashes.
+        """
+        if not company_id or not user_id:
+            raise ValueError("company_id and user_id are required.")
+        if not new_password or not isinstance(new_password, str) or len(new_password.strip()) < 6:
+            raise ValueError("Migration password must be at least 6 characters.")
+        if new_password.strip().lower() in ("password", "123456", "admin123", "qwerty"):
+            raise ValueError("Weak/default passwords are not permitted.")
+
+        new_hash = hash_password(new_password)
+        with self.db.get_connection() as conn:
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT id, password_hash FROM users WHERE company_id = ? AND id = ?;",
+                (company_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            if not is_legacy_or_unhashed_password(row["password_hash"] or ""):
+                raise ValueError("User already has a valid PBKDF2 password hash; use change_user_password instead.")
+            cur.execute(
+                "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE company_id = ? AND id = ?;",
+                (new_hash, company_id, user_id),
+            )
+            conn.commit()
+        return True
 
 
 company_service = CompanyService()

@@ -19,6 +19,7 @@ class GlobalSearchManager {
       { title: "Purchase Entry (Inward)", category: "Transaction", action: () => window.showScreen("view-purchase-entry"), icon: "shoppingCart" },
       { title: "Purchase Register", category: "Transaction", action: () => window.showScreen("view-purchase-list"), icon: "shoppingCart" },
       { title: "Financial Day Book", category: "Display", action: () => window.showScreen("view-day-book"), icon: "barChart3" },
+      { title: "Collections & Receivables Follow-up", category: "Display", action: () => window.showScreen("view-collections"), icon: "clipboardCheck" },
       { title: "Double-Entry Trial Balance", category: "Display", action: () => window.showScreen("view-day-book"), icon: "barChart3" },
       { title: "Stock Valuation & WAC Summary", category: "Display", action: () => window.showScreen("view-stock-summary"), icon: "package" },
       { title: "Add New Product SKU", category: "Administration", action: () => window.showScreen("view-add-item-master"), icon: "plusCircle" },

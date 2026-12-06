@@ -80,6 +80,7 @@ def test_administration_navigation_structure():
     expected_order = [
         "Masters",
         "Item Master",
+        "Supplier Master",
         "Configuration",
         "Users",
         "Mobile App",
@@ -89,7 +90,7 @@ def test_administration_navigation_structure():
         "Miscellaneous Data Entry",
         "Change Financial Year"
     ]
-    assert len(labels) == 10
+    assert len(labels) == 11
     assert labels == expected_order
 
 

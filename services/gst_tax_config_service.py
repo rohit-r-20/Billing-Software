@@ -115,7 +115,7 @@ class GstTaxConfigService:
         self._fast_storage_path = (
             fast_storage_path
             if fast_storage_path is not None
-            else Path("data/fast_gst_tax_configurations.json")
+            else config.DATA_DIR / "fast_gst_tax_configurations.json"
         )
 
     # =========================================================================

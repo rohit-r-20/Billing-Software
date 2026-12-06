@@ -419,6 +419,8 @@ class SaleInvoice(TraditionalBase):
     branch = relationship("Branch")
     account = relationship("Account")
     receipt_allocations = relationship("ReceiptAllocation", back_populates="invoice")
+    credit_allocations = relationship("CreditNoteAllocation", back_populates="invoice")
+    items = relationship("SaleInvoiceItem", back_populates="invoice", cascade="all, delete-orphan")
 
     __table_args__ = (
         UniqueConstraint(
@@ -439,6 +441,157 @@ class SaleInvoice(TraditionalBase):
         ),
         Index("ix_sales_invoices_scope_date", "company_id", "branch_id", "vch_date"),
     )
+
+
+class SaleInvoiceItem(TraditionalBase):
+    __tablename__ = "sales_invoice_items"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_id = Column(String(36), ForeignKey("items.id", ondelete="SET NULL"), nullable=True, index=True)
+    sn = Column(Integer, default=1, nullable=True)
+    item_name = Column(String(255), nullable=False)
+    barcode = Column(String(100), nullable=True)
+    hsn = Column(String(50), nullable=True)
+    quantity = Column(Numeric(12, 3), nullable=False)
+    unit = Column(String(20), default="Pcs.", nullable=True)
+    rate = Column(Numeric(12, 2), nullable=False)
+    discount_percent = Column(Numeric(5, 2), default=0.0, nullable=True)
+    discount_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    taxable_amount = Column(Numeric(12, 2), nullable=False)
+    tax_rate = Column(Numeric(5, 2), default=0.0, nullable=True)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    igst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    line_total = Column(Numeric(12, 2), nullable=False)
+    batch_no = Column(String(100), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    invoice = relationship("SaleInvoice", back_populates="items")
+    item = relationship("Item")
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="chk_sii_qty_positive"),
+        CheckConstraint("line_total >= 0", name="chk_sii_line_total_non_neg"),
+    )
+
+
+class SaleReturn(TraditionalBase):
+    __tablename__ = "sales_returns"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_year = Column(String(20), nullable=False)
+    voucher_number = Column(String(50), nullable=False)
+    return_date = Column(String(20), nullable=False)
+    original_invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="SET NULL"), nullable=True, index=True)
+    account_id = Column(String(36), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=True, index=True)
+    party_name = Column(String(255), nullable=False)
+    narration = Column(Text, nullable=True)
+    taxable_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    igst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    round_off = Column(Numeric(12, 2), default=0.0, nullable=False)
+    grand_total = Column(Numeric(12, 2), default=0.0, nullable=False)
+    journal_id = Column(String(36), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(20), default="POSTED", nullable=False)
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    original_invoice = relationship("SaleInvoice")
+    account = relationship("Account")
+    journal = relationship("JournalEntry")
+    items = relationship("SaleReturnItem", back_populates="return_voucher", cascade="all, delete-orphan")
+    credit_allocations = relationship("CreditNoteAllocation", back_populates="sales_return", cascade="all, delete-orphan", foreign_keys="[CreditNoteAllocation.return_id]")
+    refunds = relationship("CustomerRefund", back_populates="sales_return", foreign_keys="[CustomerRefund.source_return_id]")
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "financial_year", "voucher_number", name="uq_sales_returns_comp_fy_vch"),
+        Index("ix_sales_returns_comp_date", "company_id", "return_date"),
+    )
+
+
+class SaleReturnItem(TraditionalBase):
+    __tablename__ = "sales_return_items"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    return_id = Column(String(36), ForeignKey("sales_returns.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_id = Column(String(36), ForeignKey("items.id", ondelete="SET NULL"), nullable=True, index=True)
+    invoice_line_id = Column(String(36), ForeignKey("sales_invoice_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    item_name = Column(String(255), nullable=False)
+    quantity = Column(Numeric(12, 3), nullable=False)
+    rate = Column(Numeric(12, 2), nullable=False)
+    taxable_amount = Column(Numeric(12, 2), nullable=False)
+    tax_rate = Column(Numeric(5, 2), default=0.0, nullable=True)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    igst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    line_total = Column(Numeric(12, 2), nullable=False)
+
+    return_voucher = relationship("SaleReturn", back_populates="items")
+    item = relationship("Item")
+    invoice_line = relationship("SaleInvoiceItem")
+
+
+class PurchaseReturn(TraditionalBase):
+    __tablename__ = "purchase_returns"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_year = Column(String(20), nullable=False)
+    voucher_number = Column(String(50), nullable=False)
+    return_date = Column(String(20), nullable=False)
+    original_voucher_id = Column(String(36), ForeignKey("purchase_vouchers.id", ondelete="SET NULL"), nullable=True, index=True)
+    supplier_id = Column(String(36), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=True, index=True)
+    supplier_name = Column(String(255), nullable=False)
+    narration = Column(Text, nullable=True)
+    taxable_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    igst_amount = Column(Numeric(12, 2), default=0.0, nullable=False)
+    round_off = Column(Numeric(12, 2), default=0.0, nullable=False)
+    grand_total = Column(Numeric(12, 2), default=0.0, nullable=False)
+    journal_id = Column(String(36), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(20), default="POSTED", nullable=False)
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    original_voucher = relationship("PurchaseVoucher")
+    supplier_account = relationship("Account", foreign_keys=[supplier_id])
+    journal = relationship("JournalEntry")
+    items = relationship("PurchaseReturnItem", back_populates="return_voucher", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "financial_year", "voucher_number", name="uq_purchase_returns_comp_fy_vch"),
+        Index("ix_purchase_returns_comp_date", "company_id", "return_date"),
+    )
+
+
+class PurchaseReturnItem(TraditionalBase):
+    __tablename__ = "purchase_return_items"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    return_id = Column(String(36), ForeignKey("purchase_returns.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_id = Column(String(36), ForeignKey("items.id", ondelete="SET NULL"), nullable=True, index=True)
+    item_name = Column(String(255), nullable=False)
+    quantity = Column(Numeric(12, 3), nullable=False)
+    purchase_rate = Column(Numeric(12, 2), nullable=False)
+    taxable_amount = Column(Numeric(12, 2), nullable=False)
+    tax_rate = Column(Numeric(5, 2), default=0.0, nullable=True)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    igst_amount = Column(Numeric(12, 2), default=0.0, nullable=True)
+    line_total = Column(Numeric(12, 2), nullable=False)
+
+    return_voucher = relationship("PurchaseReturn", back_populates="items")
+    item = relationship("Item")
 
 
 class PurchaseVoucher(TraditionalBase):
@@ -1176,3 +1329,408 @@ class InventoryConfiguration(TraditionalBase):
         UniqueConstraint("company_id", "branch_id", name="uq_inventory_cfg_scope"),
         Index("ix_inventory_cfg_lookup", "company_id"),
     )
+
+
+class CustomerCreditProfile(TraditionalBase):
+    """
+    Phase 2F.2C-4.7: Customer Credit Management & Receivables Risk Controls.
+    Stores customer credit limits, credit terms (credit_days), credit eligibility,
+    administrative credit hold status, hold reason, and policy enforcement mode.
+    Scoped per (company_id, customer_account_id).
+    """
+    __tablename__ = "customer_credit_profiles"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_account_id = Column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    is_credit_eligible = Column(Boolean, server_default="1", default=True, nullable=False)
+    credit_limit = Column(Numeric(15, 2), server_default="0.00", default=0.00, nullable=False)
+    is_unlimited = Column(Boolean, server_default="0", default=False, nullable=False)
+    credit_days = Column(Integer, server_default="0", default=0, nullable=False)
+    is_credit_hold = Column(Boolean, server_default="0", default=False, nullable=False)
+    hold_reason = Column(Text, nullable=True)
+    enforcement_mode = Column(String(30), server_default="WARNING", default="WARNING", nullable=False)
+
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at = Column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+    company = relationship("Company")
+    customer_account = relationship("Account")
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "customer_account_id", name="uq_cust_credit_profile_scope"),
+        Index("ix_cust_credit_profile_lookup", "company_id", "customer_account_id"),
+    )
+
+
+class PromiseStatus:
+    """Explicit lifecycle status constants for promises to pay."""
+    PENDING = "PENDING"
+    KEPT = "KEPT"
+    BROKEN = "BROKEN"
+    RESCHEDULED = "RESCHEDULED"
+    CANCELLED = "CANCELLED"
+
+    ALL_STATUSES = {PENDING, KEPT, BROKEN, RESCHEDULED, CANCELLED}
+    ACTIVE_STATUSES = {PENDING}
+    TERMINAL_STATUSES = {CANCELLED}
+
+
+class CollectionActivity(TraditionalBase):
+    """
+    Phase 2F.2C-4.8: Collections Management & Receivables Follow-up.
+    Chronological operational log of debtor interaction touchpoints
+    (phone calls, emails, site visits, reminders, outcome notes, and follow-up scheduling).
+    Scoped per company_id.
+    """
+    __tablename__ = "collection_activities"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="SET NULL"), nullable=True)
+    customer_account_id = Column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="SET NULL"), nullable=True, index=True)
+    invoice_reference = Column(String(100), nullable=True)
+
+    activity_type = Column(String(30), server_default="CALL", default="CALL", nullable=False)
+    contact_method = Column(String(30), server_default="PHONE", default="PHONE", nullable=False)
+    contact_person = Column(String(100), nullable=True)
+    contact_phone = Column(String(30), nullable=True)
+    outcome = Column(String(50), nullable=False)
+    notes = Column(Text, nullable=True)
+
+    activity_date = Column(String(10), nullable=False)  # YYYY-MM-DD
+    activity_timestamp = Column(UTCDateTime, default=utc_now, nullable=False)
+    next_followup_date = Column(String(10), nullable=True)  # YYYY-MM-DD
+
+    assigned_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    recorded_by_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at = Column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    customer_account = relationship("Account")
+    invoice = relationship("SaleInvoice")
+    assigned_user = relationship("User", foreign_keys=[assigned_user_id])
+    recorded_by_user = relationship("User", foreign_keys=[recorded_by_user_id])
+    promises = relationship("PromiseToPay", back_populates="activity")
+
+    __table_args__ = (
+        Index("ix_coll_act_customer_lookup", "company_id", "customer_account_id"),
+        Index("ix_coll_act_followup", "company_id", "next_followup_date"),
+        Index("ix_coll_act_assigned_lookup", "company_id", "assigned_user_id"),
+        Index("ix_coll_act_date_lookup", "company_id", "activity_date"),
+    )
+
+
+class PromiseToPay(TraditionalBase):
+    """
+    Phase 2F.2C-4.8: Collections Management & Receivables Follow-up.
+    Formal operational payment commitments made by customers.
+    Tracks promised amount, expected date, lifecycle state, rescheduling chain,
+    cancellation reasons, and reconciliation with verified customer receipts.
+    Strictly operational: does NOT mutate AR, GL, or credit exposure.
+    Scoped per company_id.
+    """
+    __tablename__ = "promises_to_pay"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="SET NULL"), nullable=True)
+    customer_account_id = Column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="SET NULL"), nullable=True, index=True)
+    activity_id = Column(String(36), ForeignKey("collection_activities.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    promised_amount = Column(Numeric(15, 2), nullable=False)
+    promise_date = Column(String(10), nullable=False)  # YYYY-MM-DD
+    status = Column(String(30), server_default="PENDING", default="PENDING", nullable=False)
+    notes = Column(Text, nullable=True)
+
+    # Rescheduling chain (preserves immutable historical commitments)
+    rescheduled_from_promise_id = Column(String(36), ForeignKey("promises_to_pay.id", ondelete="SET NULL"), nullable=True, index=True)
+    rescheduled_to_promise_id = Column(String(36), ForeignKey("promises_to_pay.id", ondelete="SET NULL"), nullable=True, index=True)
+    rescheduled_reason = Column(Text, nullable=True)
+    reschedule_count = Column(Integer, server_default="0", default=0, nullable=False)
+
+    # Cancellation audit
+    cancelled_reason = Column(Text, nullable=True)
+    cancelled_at = Column(UTCDateTime, nullable=True)
+    cancelled_by_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    # Verified receipt reconciliation
+    resolved_receipt_id = Column(String(36), ForeignKey("customer_receipts.id", ondelete="SET NULL"), nullable=True, index=True)
+    resolved_date = Column(String(10), nullable=True)  # YYYY-MM-DD
+    resolved_amount = Column(Numeric(15, 2), nullable=True)
+    resolution_notes = Column(Text, nullable=True)
+
+    # User assignment and author
+    assigned_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_by_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at = Column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    customer_account = relationship("Account")
+    invoice = relationship("SaleInvoice")
+    activity = relationship("CollectionActivity", back_populates="promises")
+    assigned_user = relationship("User", foreign_keys=[assigned_user_id])
+    created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    cancelled_by_user = relationship("User", foreign_keys=[cancelled_by_user_id])
+    resolved_receipt = relationship("CustomerReceipt")
+    rescheduled_from = relationship("PromiseToPay", foreign_keys=[rescheduled_from_promise_id], remote_side=[id])
+
+    promise_invoices = relationship("PromiseToPayInvoice", back_populates="promise", cascade="all, delete-orphan")
+    status_history = relationship("PromiseStatusHistory", back_populates="promise", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_ptp_customer_lookup", "company_id", "customer_account_id"),
+        Index("ix_ptp_status_date", "company_id", "status", "promise_date"),
+        Index("ix_ptp_assigned_lookup", "company_id", "assigned_user_id"),
+    )
+
+
+class PromiseToPayInvoice(TraditionalBase):
+    """
+    Phase 2F.2C-4.8: Multi-invoice allocation breakdown for promises to pay.
+    Allows a single promise to explicitly allocate portions of the promised
+    amount against specific outstanding invoices.
+    """
+    __tablename__ = "promise_to_pay_invoices"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    promise_id = Column(String(36), ForeignKey("promises_to_pay.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    allocated_amount = Column(Numeric(15, 2), nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    promise = relationship("PromiseToPay", back_populates="promise_invoices")
+    invoice = relationship("SaleInvoice")
+
+    __table_args__ = (
+        Index("ix_ptp_inv_lookup", "promise_id", "invoice_id"),
+    )
+
+
+class PromiseStatusHistory(TraditionalBase):
+    """
+    Phase 2F.2C-4.8: Immutable audit trail for all promise-to-pay status transitions.
+    Records every lifecycle state change (CREATED, RESCHEDULED, KEPT, BROKEN, CANCELLED),
+    the triggering user, timestamp, and transition notes.
+    """
+    __tablename__ = "promise_status_history"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    promise_id = Column(String(36), ForeignKey("promises_to_pay.id", ondelete="CASCADE"), nullable=False, index=True)
+    from_status = Column(String(30), nullable=False)
+    to_status = Column(String(30), nullable=False)
+    action = Column(String(50), nullable=False)
+    action_by_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    action_timestamp = Column(UTCDateTime, default=utc_now, nullable=False)
+    notes = Column(Text, nullable=True)
+
+    promise = relationship("PromiseToPay", back_populates="status_history")
+    action_by_user = relationship("User")
+
+    __table_args__ = (
+        Index("ix_ptp_hist_timeline", "promise_id", "action_timestamp"),
+    )
+
+
+class CreditNoteAllocation(TraditionalBase):
+    """
+    Phase 2F.2C-5 Stage B2.4: Tracks allocation of unapplied sales return credit
+    to another eligible sales invoice of the same customer.
+    """
+    __tablename__ = "credit_note_allocations"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    return_id = Column(String(36), ForeignKey("sales_returns.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="RESTRICT"), nullable=False, index=True)
+    allocation_date = Column(String(20), nullable=True)
+    allocated_amount = Column(Numeric(15, 2), nullable=False)
+    status = Column(String(20), server_default="POSTED", default="POSTED", nullable=False)
+    reversal_of_id = Column(String(36), ForeignKey("credit_note_allocations.id", ondelete="SET NULL"), nullable=True)
+    reversal_reason = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    idempotency_key = Column(String(100), nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    sales_return = relationship("SaleReturn", back_populates="credit_allocations", foreign_keys=[return_id])
+    invoice = relationship("SaleInvoice", back_populates="credit_allocations", foreign_keys=[invoice_id])
+    reversal_of = relationship("CreditNoteAllocation", remote_side=[id], foreign_keys=[reversal_of_id])
+    created_by_user = relationship("User", foreign_keys=[created_by])
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "idempotency_key", name="uq_credit_note_alloc_comp_idemp"),
+        Index("ix_credit_note_alloc_comp_ret", "company_id", "return_id"),
+        Index("ix_credit_note_alloc_comp_inv", "company_id", "invoice_id"),
+        CheckConstraint("allocated_amount > 0", name="chk_credit_note_alloc_amt_pos"),
+    )
+
+
+class CustomerRefund(TraditionalBase):
+    """
+    Phase 2F.2C-5 Stage B2.4: Tracks cash/bank refund disbursements against customer
+    return store credit with balanced double-entry accounting journals and reversals.
+    """
+    __tablename__ = "customer_refunds"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    voucher_number = Column(String(50), nullable=False)
+    financial_year = Column(String(20), nullable=False)
+    refund_date = Column(String(20), nullable=False)
+    customer_account_id = Column(String(36), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    payment_account_id = Column(String(36), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    payment_method = Column(String(50), server_default="CASH", default="CASH", nullable=False)
+    amount = Column(Numeric(15, 2), nullable=False)
+    source_return_id = Column(String(36), ForeignKey("sales_returns.id", ondelete="SET NULL"), nullable=True, index=True)
+    reference_number = Column(String(100), nullable=True)
+    reference_date = Column(String(20), nullable=True)
+    notes = Column(Text, nullable=True)
+    journal_id = Column(String(36), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(20), server_default="POSTED", default="POSTED", nullable=False)
+    reversal_of_id = Column(String(36), ForeignKey("customer_refunds.id", ondelete="SET NULL"), nullable=True)
+    reversal_reason = Column(Text, nullable=True)
+    idempotency_key = Column(String(100), nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    customer_account = relationship("Account", foreign_keys=[customer_account_id])
+    payment_account = relationship("Account", foreign_keys=[payment_account_id])
+    sales_return = relationship("SaleReturn", back_populates="refunds", foreign_keys=[source_return_id])
+    journal = relationship("JournalEntry", foreign_keys=[journal_id])
+    reversal_of = relationship("CustomerRefund", remote_side=[id], foreign_keys=[reversal_of_id])
+    created_by_user = relationship("User", foreign_keys=[created_by])
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "financial_year", "voucher_number", name="uq_customer_refunds_comp_fy_vch"),
+        UniqueConstraint("company_id", "idempotency_key", name="uq_customer_refunds_comp_idemp"),
+        Index("ix_customer_refunds_comp_cust", "company_id", "customer_account_id"),
+        Index("ix_customer_refunds_comp_date", "company_id", "refund_date"),
+        CheckConstraint("amount > 0", name="chk_customer_refund_amt_pos"),
+    )
+
+
+class Quotation(TraditionalBase):
+    """
+    Separate Sales Quotation entity (DRAFT, SENT, ACCEPTED, REJECTED, EXPIRED, CONVERTED).
+    Never alters stock, GL journals, customer AR balances, or payments until converted
+    atomically into a SaleInvoice.
+    """
+    __tablename__ = "quotations"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(String(36), ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_year = Column(String(20), nullable=False)
+    series = Column(String(20), default="Main", server_default="Main", nullable=False)
+    sequence_number = Column(Integer, nullable=False)
+    quotation_number = Column(String(50), nullable=False)
+    quotation_date = Column(String(20), nullable=False)
+    valid_until = Column(String(20), nullable=True)
+    account_id = Column(String(36), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=True, index=True)
+    party_name = Column(String(255), nullable=False)
+    customer_category = Column(String(50), default="Direct Customer", server_default="Direct Customer", nullable=True)
+    sale_type = Column(String(50), default="L/GST-18%", server_default="L/GST-18%", nullable=False)
+    payment_terms = Column(String(50), default="CASH", server_default="CASH", nullable=True)
+    reference_no = Column(String(100), nullable=True)
+    narration = Column(Text, nullable=True)
+    subtotal = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    discount_total = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    taxable_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    igst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    round_off_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    grand_total = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=False)
+    status = Column(String(20), default="DRAFT", server_default="DRAFT", nullable=False, index=True)
+    sent_at = Column(UTCDateTime, nullable=True)
+    accepted_at = Column(UTCDateTime, nullable=True)
+    accepted_by = Column(String(100), nullable=True)
+    acceptance_snapshot_json = Column(Text, nullable=True)
+    rejected_at = Column(UTCDateTime, nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    expired_at = Column(UTCDateTime, nullable=True)
+    converted_invoice_id = Column(String(36), ForeignKey("sales_invoices.id", ondelete="RESTRICT"), nullable=True, index=True)
+    converted_invoice_number = Column(String(50), nullable=True)
+    converted_at = Column(UTCDateTime, nullable=True)
+    converted_by = Column(String(36), nullable=True)
+    conversion_idempotency_key = Column(String(100), nullable=True)
+    idempotency_key = Column(String(100), nullable=True)
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    company = relationship("Company")
+    branch = relationship("Branch")
+    account = relationship("Account")
+    converted_invoice = relationship("SaleInvoice", foreign_keys=[converted_invoice_id])
+    items = relationship("QuotationItem", back_populates="quotation", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id", "branch_id", "financial_year", "series", "quotation_number",
+            name="uq_quotations_scope_vch_no",
+        ),
+        UniqueConstraint(
+            "company_id", "branch_id", "financial_year", "series", "sequence_number",
+            name="uq_quotations_scope_seq_no",
+        ),
+        UniqueConstraint("company_id", "idempotency_key", name="uq_quotations_comp_idemp"),
+        UniqueConstraint("company_id", "converted_invoice_id", name="uq_quotations_conv_inv"),
+        CheckConstraint(
+            "status IN ('DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CONVERTED')",
+            name="chk_quotations_status",
+        ),
+        Index("ix_quotations_comp_date", "company_id", "quotation_date"),
+    )
+
+
+class QuotationItem(TraditionalBase):
+    __tablename__ = "quotation_items"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    quotation_id = Column(String(36), ForeignKey("quotations.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_id = Column(String(36), ForeignKey("items.id", ondelete="SET NULL"), nullable=True, index=True)
+    sn = Column(Integer, default=1, nullable=True)
+    item_name = Column(String(255), nullable=False)
+    barcode = Column(String(100), nullable=True)
+    hsn = Column(String(50), nullable=True)
+    quantity = Column(Numeric(12, 3), nullable=False)
+    unit = Column(String(20), default="Pcs.", nullable=True)
+    rate = Column(Numeric(12, 2), nullable=False)
+    discount_percent = Column(Numeric(5, 2), default=0.0, server_default="0.00", nullable=True)
+    discount_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=True)
+    taxable_amount = Column(Numeric(12, 2), nullable=False)
+    tax_rate = Column(Numeric(5, 2), default=0.0, server_default="0.00", nullable=True)
+    cgst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=True)
+    sgst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=True)
+    igst_amount = Column(Numeric(12, 2), default=0.0, server_default="0.00", nullable=True)
+    line_total = Column(Numeric(12, 2), nullable=False)
+    created_at = Column(UTCDateTime, default=utc_now, nullable=False)
+
+    quotation = relationship("Quotation", back_populates="items")
+    item = relationship("Item")
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="chk_qi_qty_positive"),
+        CheckConstraint("line_total >= 0", name="chk_qi_line_total_non_neg"),
+    )
+
+
+

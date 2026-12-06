@@ -140,7 +140,8 @@ def test_mobile_scanner_server_endpoints_and_security(scanner_test_env):
 
     scanner_svc = MobileScannerService(
         scan_callback=on_scan,
-        status_callback=on_status
+        status_callback=on_status,
+        db=scanner_test_env
     )
 
     info = scanner_svc.start_server(company_id="C_DEMO", port=9123)
@@ -301,7 +302,7 @@ def test_connection_state_machine_and_watchdog_timeout(scanner_test_env):
     def on_status(status, details):
         statuses.append((status, details))
 
-    scanner_svc = MobileScannerService(status_callback=on_status)
+    scanner_svc = MobileScannerService(status_callback=on_status, db=scanner_test_env)
     scanner_svc.heartbeat_timeout_seconds = 1.0  # Fast timeout for test
 
     info = scanner_svc.start_server(company_id="C_DEMO", port=9124)

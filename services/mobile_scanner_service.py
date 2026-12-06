@@ -17,8 +17,9 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 
-from services.catalogue_service import catalogue_service
+from services.catalogue_service import catalogue_service, CatalogueService
 from services.cert_service import cert_service
+from db.database import DatabaseManager, db_manager
 from core.logging_config import logger
 
 
@@ -363,8 +364,12 @@ class MobileScannerService:
     def __init__(
         self,
         scan_callback: Optional[Callable[[str, str], None]] = None,
-        status_callback: Optional[Callable[[str, str], None]] = None
+        status_callback: Optional[Callable[[str, str], None]] = None,
+        db: Optional[DatabaseManager] = None,
+        catalogue_service_instance: Optional[CatalogueService] = None
     ):
+        self.db = db
+        self.catalogue_service = catalogue_service_instance or (CatalogueService(db) if db else catalogue_service)
         self.server: Optional[HTTPServer] = None
         self.server_thread: Optional[threading.Thread] = None
         self.http_server: Optional[HTTPServer] = None
@@ -653,7 +658,12 @@ class MobileScannerService:
         self._last_scan_time = now
 
         # Perform catalogue lookup
-        item = catalogue_service.find_by_barcode(self.active_company_id, barcode)
+        try:
+            cat_svc = self.catalogue_service or catalogue_service
+            item = cat_svc.find_by_barcode(self.active_company_id, barcode)
+        except Exception as e:
+            logger.warning(f"Barcode lookup exception for {barcode}: {e}")
+            item = None
 
         self.last_scan = {
             "barcode": barcode,

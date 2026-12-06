@@ -18,7 +18,7 @@ def odonil_test_env(tmp_path):
     with manager.get_connection() as conn:
         conn.execute("""
             INSERT INTO companies (id, code, name, fin_year, gstin, state)
-            VALUES ('C_ODONIL', 'COMP0001', 'ANTI MATRIX TEST STORE', '2026-27', '33AAAPL1234F1Z1', 'Tamilnadu');
+            VALUES ('C_ODONIL', 'COMP_ODONIL', 'ANTI MATRIX TEST STORE', '2026-27', '33AAAPL1234F1Z1', 'Tamilnadu');
         """)
         conn.execute("""
             INSERT INTO branches (id, company_id, code, name, is_default)

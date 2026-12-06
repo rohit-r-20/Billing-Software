@@ -3,18 +3,42 @@ Indian GST Tax Calculation Engine for Anti Matrix Billing.
 Handles Intra-state (CGST + SGST), Inter-state (IGST), Tax-inclusive, Tax-exclusive,
 and round-off calculations with decimal safety.
 """
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Any, List, Optional
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+from typing import Dict, Any, List, Optional, Union
+
+MONEY_QUANT = Decimal("0.01")
+QTY_QUANT = Decimal("0.001")
+RUPEE_QUANT = Decimal("1")
 
 
-def round_money(val: Decimal) -> Decimal:
-    """Rounds a Decimal value to 2 decimal places using ROUND_HALF_UP."""
-    return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+def to_decimal(val: Union[Decimal, float, int, str, None], default: str = "0") -> Decimal:
+    """Safely coerces a numeric/string value into a Decimal without intermediate float precision loss."""
+    if val is None:
+        return Decimal(default)
+    if isinstance(val, Decimal):
+        return val
+    try:
+        cleaned = str(val).strip()
+        if cleaned == "":
+            return Decimal(default)
+        return Decimal(cleaned)
+    except (InvalidOperation, ValueError):
+        return Decimal(default)
 
 
-def round_qty(val: Decimal) -> Decimal:
-    """Rounds a quantity to 3 decimal places (e.g. 0.250 kg)."""
-    return val.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+def round_money(val: Union[Decimal, float, int, str, None]) -> Decimal:
+    """Rounds a monetary value to 2 decimal places using Indian GST commercial ROUND_HALF_UP."""
+    return to_decimal(val).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+
+
+def round_qty(val: Union[Decimal, float, int, str, None]) -> Decimal:
+    """Rounds a quantity to 3 decimal places using ROUND_HALF_UP (e.g. 0.250 kg)."""
+    return to_decimal(val).quantize(QTY_QUANT, rounding=ROUND_HALF_UP)
+
+
+def round_rupee(val: Union[Decimal, float, int, str, None]) -> Decimal:
+    """Rounds a monetary amount to nearest whole rupee using ROUND_HALF_UP."""
+    return to_decimal(val).quantize(RUPEE_QUANT, rounding=ROUND_HALF_UP)
 
 
 class TaxService:
@@ -34,20 +58,21 @@ class TaxService:
     @classmethod
     def calculate_line_item(
         cls,
-        price: float,
-        qty: float,
-        tax_rate: float,
-        discount_percent: float = 0.0,
+        price: Union[Decimal, float, int, str],
+        qty: Union[Decimal, float, int, str],
+        tax_rate: Union[Decimal, float, int, str],
+        discount_percent: Union[Decimal, float, int, str] = 0.0,
         is_tax_inclusive: bool = False,
         is_interstate: bool = False
     ) -> Dict[str, Any]:
         """
         Calculates line item taxable value, tax split, and final line total.
+        All intermediate monetary amounts are quantized to 0.01 using ROUND_HALF_UP.
         """
-        d_price = Decimal(str(price))
-        d_qty = Decimal(str(qty))
-        d_tax_rate = Decimal(str(tax_rate))
-        d_disc_pct = Decimal(str(discount_percent))
+        d_price = to_decimal(price)
+        d_qty = to_decimal(qty)
+        d_tax_rate = to_decimal(tax_rate)
+        d_disc_pct = to_decimal(discount_percent)
 
         gross_price = d_price * d_qty
         discount_amount = round_money(gross_price * (d_disc_pct / Decimal("100")))
@@ -65,10 +90,10 @@ class TaxService:
             line_total = round_money(taxable_amount + tax_amount)
 
         if is_interstate:
-            cgst_rate = Decimal("0")
-            cgst_amount = Decimal("0")
-            sgst_rate = Decimal("0")
-            sgst_amount = Decimal("0")
+            cgst_rate = Decimal("0.00")
+            cgst_amount = Decimal("0.00")
+            sgst_rate = Decimal("0.00")
+            sgst_amount = Decimal("0.00")
             igst_rate = d_tax_rate
             igst_amount = tax_amount
         else:
@@ -76,9 +101,9 @@ class TaxService:
             cgst_rate = half_rate
             cgst_amount = round_money(tax_amount / Decimal("2"))
             sgst_rate = half_rate
-            sgst_amount = tax_amount - cgst_amount  # Avoid penny discrepancy
-            igst_rate = Decimal("0")
-            igst_amount = Decimal("0")
+            sgst_amount = round_money(tax_amount - cgst_amount)  # Avoid penny discrepancy
+            igst_rate = Decimal("0.00")
+            igst_amount = Decimal("0.00")
 
         return {
             "price": float(d_price),
@@ -110,19 +135,19 @@ class TaxService:
         """
         is_inter = cls.is_interstate(company_state, customer_state, sale_type)
 
-        subtotal = Decimal("0")
-        taxable_total = Decimal("0")
-        cgst_total = Decimal("0")
-        sgst_total = Decimal("0")
-        igst_total = Decimal("0")
-        discount_total = Decimal("0")
+        subtotal = Decimal("0.00")
+        taxable_total = Decimal("0.00")
+        cgst_total = Decimal("0.00")
+        sgst_total = Decimal("0.00")
+        igst_total = Decimal("0.00")
+        discount_total = Decimal("0.00")
 
         calculated_items = []
         for it in items:
-            p = float(it.get("price") or 0.0)
-            q = float(it.get("qty") or 0.0)
-            rate = float(it.get("tax_rate") if it.get("tax_rate") is not None else 18.0)
-            disc = float(it.get("discount_percent") or 0.0)
+            p = to_decimal(it.get("price"), "0")
+            q = to_decimal(it.get("qty"), "0")
+            rate = to_decimal(it.get("tax_rate") if it.get("tax_rate") is not None else "18.0")
+            disc = to_decimal(it.get("discount_percent") if it.get("discount_percent") is not None else it.get("discount_pct"), "0")
             inc = bool(it.get("is_tax_inclusive", False))
 
             calc = cls.calculate_line_item(
@@ -137,22 +162,22 @@ class TaxService:
             item_record = {**it, **calc}
             calculated_items.append(item_record)
 
-            subtotal += Decimal(str(calc["price"])) * Decimal(str(calc["qty"]))
-            taxable_total += Decimal(str(calc["taxable_amount"]))
-            cgst_total += Decimal(str(calc["cgst_amount"]))
-            sgst_total += Decimal(str(calc["sgst_amount"]))
-            igst_total += Decimal(str(calc["igst_amount"]))
-            discount_total += Decimal(str(calc["discount_amount"]))
+            subtotal += p * q
+            taxable_total += to_decimal(calc["taxable_amount"])
+            cgst_total += to_decimal(calc["cgst_amount"])
+            sgst_total += to_decimal(calc["sgst_amount"])
+            igst_total += to_decimal(calc["igst_amount"])
+            discount_total += to_decimal(calc["discount_amount"])
 
-        total_tax = cgst_total + sgst_total + igst_total
-        raw_grand_total = taxable_total + total_tax
+        total_tax = round_money(cgst_total + sgst_total + igst_total)
+        raw_grand_total = round_money(taxable_total + total_tax)
 
         if auto_round:
-            rounded_total = raw_grand_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            round_off = rounded_total - raw_grand_total
+            rounded_total = round_rupee(raw_grand_total)
+            round_off = round_money(rounded_total - raw_grand_total)
         else:
             rounded_total = raw_grand_total
-            round_off = Decimal("0")
+            round_off = Decimal("0.00")
 
         return {
             "items": calculated_items,
@@ -162,9 +187,9 @@ class TaxService:
             "cgst_amount": float(round_money(cgst_total)),
             "sgst_amount": float(round_money(sgst_total)),
             "igst_amount": float(round_money(igst_total)),
-            "total_tax": float(round_money(total_tax)),
+            "total_tax": float(total_tax),
             "round_off": float(round_off),
-            "grand_total": float(rounded_total),
+            "grand_total": float(round_money(rounded_total)),
             "is_interstate": is_inter
         }
 

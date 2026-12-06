@@ -26,18 +26,32 @@ from services.billing_service import billing_service
 from services.inventory_service import inventory_service
 
 
-PG_URL = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL") or "postgresql+psycopg://dhvira@localhost:5432/alpha_billing_dev"
 PRIMARY_COMPANY_ID = "3a743bcd-8f9a-4154-a316-509cba3de99a"
 DEFAULT_BRANCH_ID = "1ebe5b37-4c99-4395-8783-6813eb02b521"
 
 
 @pytest.fixture(scope="module")
 def pg_db():
-    mgr = DatabaseManager(database_url=PG_URL)
+    db_url = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL") or "postgresql+psycopg://dhvira@localhost:5432/alpha_billing_dev"
+    mgr = DatabaseManager(database_url=db_url)
     conn_info = mgr.test_connection()
     if not conn_info["success"]:
-        pytest.skip(f"PostgreSQL database not reachable at {PG_URL}")
-    return mgr
+        pytest.skip(f"Database not reachable at {db_url}")
+    if mgr.is_sqlite:
+        mgr.run_migrations()
+    orig_acc = account_service.db
+    orig_bill = billing_service.db
+    orig_pur = purchase_service.db
+    orig_inv = inventory_service.db
+    account_service.db = mgr
+    billing_service.db = mgr
+    purchase_service.db = mgr
+    inventory_service.db = mgr
+    yield mgr
+    account_service.db = orig_acc
+    billing_service.db = orig_bill
+    purchase_service.db = orig_pur
+    inventory_service.db = orig_inv
 
 
 @pytest.fixture(scope="module")

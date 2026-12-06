@@ -50,7 +50,7 @@ def get_file_hash(path: Path) -> Optional[str]:
 TEST_PDF_AUTH_DB_PATH = config.DATA_DIR / "test_pdf_auth_core.db"
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def setup_pdf_auth_test_env():
     """Ensure Traditional migrations and Core SQLite migrations are applied to isolated test DB."""
     if TEST_PDF_AUTH_DB_PATH.exists():
@@ -66,6 +66,9 @@ def setup_pdf_auth_test_env():
     test_core_db = DatabaseManager(f"sqlite:///{TEST_PDF_AUTH_DB_PATH.resolve().as_posix()}")
     test_core_db.run_migrations()
 
+    orig_billing_db = billing_service.db
+    orig_purchase_db = purchase_service.db
+
     billing_service.db = test_core_db
     purchase_service.db = test_core_db
 
@@ -73,6 +76,9 @@ def setup_pdf_auth_test_env():
     traditional_db_manager.ensure_initialized()
 
     yield
+
+    billing_service.db = orig_billing_db
+    purchase_service.db = orig_purchase_db
 
     if TEST_PDF_AUTH_DB_PATH.exists():
         try:

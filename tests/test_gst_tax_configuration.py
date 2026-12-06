@@ -61,7 +61,7 @@ EXPECTED_FAST_DB_SHA256 = "BDD99C65E7431336321ADABA2D6276F24CAA88CB4BD1A4A622049
 TEST_CORE_DB_PATH = Path("data/test_phase5_core.db")
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def setup_test_environment():
     """Ensure Traditional migrations are applied up to head (migration 007) and isolated test core DB."""
     if TEST_CORE_DB_PATH.exists():
@@ -73,6 +73,9 @@ def setup_test_environment():
     test_core_db = DatabaseManager(f"sqlite:///{TEST_CORE_DB_PATH.resolve().as_posix()}")
     test_core_db.run_migrations()
 
+    orig_billing_db = billing_service.db
+    orig_purchase_db = purchase_service.db
+
     billing_service.db = test_core_db
     purchase_service.db = test_core_db
 
@@ -80,6 +83,9 @@ def setup_test_environment():
     traditional_db_manager.ensure_initialized()
 
     yield
+
+    billing_service.db = orig_billing_db
+    purchase_service.db = orig_purchase_db
 
     if TEST_CORE_DB_PATH.exists():
         try:

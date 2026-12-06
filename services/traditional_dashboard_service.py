@@ -197,11 +197,29 @@ class TraditionalDashboardService:
                     break
 
             if purchase_table:
+                pur_cols = {
+                    r[1] for r in session.execute(text(f"PRAGMA table_info({purchase_table})")).all()
+                }
+                p_amt_col = "grand_total" if "grand_total" in pur_cols else "total_amount"
+                p_vch_col = "vch_no" if "vch_no" in pur_cols else ("voucher_number" if "voucher_number" in pur_cols else "id")
+                p_tax_expr = (
+                    "(COALESCE(cgst_amount, 0) + COALESCE(sgst_amount, 0) + COALESCE(igst_amount, 0) + COALESCE(cess_amount, 0))"
+                    if "cgst_amount" in pur_cols
+                    else ("COALESCE(tax_amount, 0.0)" if "tax_amount" in pur_cols else "0.0")
+                )
+                p_status_expr = (
+                    "CASE WHEN COALESCE(is_cancelled, 0) = 1 THEN 'CANCELLED' ELSE COALESCE(payment_type, 'CREDIT') END"
+                    if "is_cancelled" in pur_cols and "payment_type" in pur_cols
+                    else ("COALESCE(status, 'VERIFIED')" if "status" in pur_cols else "'VERIFIED'")
+                )
+                p_cancel_filter = "AND COALESCE(is_cancelled, 0) = 0" if "is_cancelled" in pur_cols else ""
+
                 pur_row = session.execute(
                     text(f"""
-                        SELECT COALESCE(SUM(total_amount), 0), COUNT(id)
+                        SELECT COALESCE(SUM({p_amt_col}), 0), COUNT(id)
                         FROM {purchase_table}
                         WHERE company_id = :cid
+                          {p_cancel_filter}
                           AND DATE(created_at) = CURRENT_DATE
                     """),
                     {"cid": clean_cid}
@@ -212,14 +230,15 @@ class TraditionalDashboardService:
 
                 recent_pur_rows = session.execute(
                     text(f"""
-                        SELECT id, COALESCE(voucher_number, id) as vch,
+                        SELECT id, COALESCE({p_vch_col}, id) as vch,
                                COALESCE(supplier_name, 'Supplier') as supplier,
-                               total_amount,
-                               COALESCE(tax_amount, 0.0) as tax,
-                               COALESCE(status, 'VERIFIED') as status,
+                               {p_amt_col},
+                               {p_tax_expr} as tax,
+                               {p_status_expr} as status,
                                created_at
                         FROM {purchase_table}
                         WHERE company_id = :cid
+                          {p_cancel_filter}
                         ORDER BY created_at DESC
                         LIMIT 5
                     """),

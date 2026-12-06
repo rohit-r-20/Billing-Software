@@ -94,8 +94,12 @@ class TraditionalInventoryService:
     Completely isolated from Fast Billing InventoryService.
     """
 
-    def __init__(self, db: Optional[TraditionalDatabaseManager] = None):
-        self.db = db or traditional_db_manager
+    def __init__(
+        self,
+        db: Optional[TraditionalDatabaseManager] = None,
+        db_manager: Optional[TraditionalDatabaseManager] = None,
+    ):
+        self.db = db or db_manager or traditional_db_manager
 
     def _validate_context(
         self,
@@ -231,12 +235,14 @@ class TraditionalInventoryService:
         company_id: str,
         branch_id: str,
         items: List[Dict[str, Any]],
-        allow_negative_stock: bool = False
+        allow_negative_stock: bool = False,
+        session: Optional[Session] = None
     ) -> Tuple[bool, List[str]]:
         """
         Validates stock availability for a batch of items before an outward operation.
         Returns (is_valid, list_of_error_messages).
         If allow_negative_stock is True, returns (True, []) immediately.
+        Accepts optional external session to execute within caller's transaction boundary.
         """
         if allow_negative_stock:
             return True, []
@@ -244,8 +250,8 @@ class TraditionalInventoryService:
         if not items:
             return True, []
 
-        with self.db.read_session_scope() as session:
-            self._validate_context(session, company_id, branch_id)
+        def _do_validate(sess: Session) -> Tuple[bool, List[str]]:
+            self._validate_context(sess, company_id, branch_id)
             clean_cid = str(company_id).strip()
             clean_bid = str(branch_id).strip()
 
@@ -265,7 +271,7 @@ class TraditionalInventoryService:
 
             errors: List[str] = []
             for clean_id, total_needed in aggregated.items():
-                bal = session.scalar(
+                bal = sess.scalar(
                     select(StockBalance).where(
                         and_(
                             StockBalance.company_id == clean_cid,
@@ -283,6 +289,12 @@ class TraditionalInventoryService:
 
             return len(errors) == 0, errors
 
+        if session is not None:
+            return _do_validate(session)
+
+        with self.db.read_session_scope() as sess:
+            return _do_validate(sess)
+
     # -------------------------------------------------------------------------
     # 2. Inward Movements (Purchases & Receipts)
     # -------------------------------------------------------------------------
@@ -298,11 +310,13 @@ class TraditionalInventoryService:
         reference_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         notes: Optional[str] = None,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None
     ) -> Dict[str, Any]:
         """
         Records an inward stock movement (e.g., purchase, goods receipt).
         Atomically increments branch StockBalance and appends to StockMovement ledger.
+        Accepts optional external session to execute within caller's transaction boundary.
         """
         dec_qty = parse_decimal_qty(qty, "Inward Quantity")
         if dec_qty <= DECIMAL_ZERO:
@@ -310,15 +324,15 @@ class TraditionalInventoryService:
         dec_cost = parse_decimal_cost(unit_cost, "Unit Cost")
         scaled_delta = qty_to_scaled(dec_qty)
 
-        with self.db.session_scope() as session:
-            _, branch, item = self._validate_context(session, company_id, branch_id, item_id)
+        def _execute(sess: Session) -> Dict[str, Any]:
+            _, branch, item = self._validate_context(sess, company_id, branch_id, item_id)
             clean_cid = str(company_id).strip()
             clean_bid = branch.id
             clean_iid = item.id
 
             # Idempotency verification
             if idempotency_key:
-                existing_m = session.scalar(
+                existing_m = sess.scalar(
                     select(StockMovement).where(
                         and_(
                             StockMovement.company_id == clean_cid,
@@ -328,7 +342,7 @@ class TraditionalInventoryService:
                 )
                 if existing_m:
                     logger.info(f"[Traditional Inventory] Idempotent inward replay: {idempotency_key}")
-                    bal = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+                    bal = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
                     return {
                         "success": True,
                         "movement_id": existing_m.id,
@@ -341,7 +355,7 @@ class TraditionalInventoryService:
                     }
 
             # Update Stock Balance
-            balance = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+            balance = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
             balance.current_qty_scaled += scaled_delta
             balance.updated_at = utc_now()
 
@@ -361,8 +375,8 @@ class TraditionalInventoryService:
                 user_id=user_id,
                 created_at=utc_now(),
             )
-            session.add(movement)
-            session.flush()
+            sess.add(movement)
+            sess.flush()
 
             return {
                 "success": True,
@@ -375,6 +389,12 @@ class TraditionalInventoryService:
                 "item_id": clean_iid,
                 "timestamp": movement.created_at.isoformat(),
             }
+
+        if session is not None:
+            return _execute(session)
+
+        with self.db.session_scope() as sess:
+            return _execute(sess)
 
     # -------------------------------------------------------------------------
     # 3. Outward Movements (Sales & Dispatch)
@@ -392,12 +412,14 @@ class TraditionalInventoryService:
         reference_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         notes: Optional[str] = None,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None
     ) -> Dict[str, Any]:
         """
         Records an outward stock movement (e.g., sale checkout).
         Atomically decrements branch StockBalance and appends to StockMovement ledger.
         Enforces negative-stock policy before modifying balance.
+        Accepts optional external session to execute within caller's transaction boundary.
         """
         dec_qty = parse_decimal_qty(qty, "Outward Quantity")
         if dec_qty <= DECIMAL_ZERO:
@@ -405,15 +427,15 @@ class TraditionalInventoryService:
         dec_cost = parse_decimal_cost(unit_cost, "Unit Cost")
         scaled_delta = qty_to_scaled(dec_qty)
 
-        with self.db.session_scope() as session:
-            _, branch, item = self._validate_context(session, company_id, branch_id, item_id)
+        def _execute(sess: Session) -> Dict[str, Any]:
+            _, branch, item = self._validate_context(sess, company_id, branch_id, item_id)
             clean_cid = str(company_id).strip()
             clean_bid = branch.id
             clean_iid = item.id
 
             # Idempotency verification
             if idempotency_key:
-                existing_m = session.scalar(
+                existing_m = sess.scalar(
                     select(StockMovement).where(
                         and_(
                             StockMovement.company_id == clean_cid,
@@ -423,7 +445,7 @@ class TraditionalInventoryService:
                 )
                 if existing_m:
                     logger.info(f"[Traditional Inventory] Idempotent outward replay: {idempotency_key}")
-                    bal = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+                    bal = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
                     return {
                         "success": True,
                         "movement_id": existing_m.id,
@@ -436,7 +458,7 @@ class TraditionalInventoryService:
                     }
 
             # Fetch locked balance
-            balance = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+            balance = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
             current_avail = scaled_to_qty(balance.current_qty_scaled)
 
             # Strict policy enforcement
@@ -466,8 +488,8 @@ class TraditionalInventoryService:
                 user_id=user_id,
                 created_at=utc_now(),
             )
-            session.add(movement)
-            session.flush()
+            sess.add(movement)
+            sess.flush()
 
             return {
                 "success": True,
@@ -480,6 +502,12 @@ class TraditionalInventoryService:
                 "item_id": clean_iid,
                 "timestamp": movement.created_at.isoformat(),
             }
+
+        if session is not None:
+            return _execute(session)
+
+        with self.db.session_scope() as sess:
+            return _execute(sess)
 
     # -------------------------------------------------------------------------
     # 4. Opening Stock
@@ -854,11 +882,13 @@ class TraditionalInventoryService:
         reference_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         notes: Optional[str] = None,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
         Records a Sales Return (Credit Note).
         Restores stock back into branch inventory (+qty) and posts to movement ledger.
+        Accepts optional external session to execute within caller's transaction boundary.
         """
         dec_qty = parse_decimal_qty(qty, "Sales Return Quantity")
         if dec_qty <= DECIMAL_ZERO:
@@ -866,14 +896,14 @@ class TraditionalInventoryService:
         dec_cost = parse_decimal_cost(unit_cost, "Unit Cost")
         scaled_delta = qty_to_scaled(dec_qty)
 
-        with self.db.session_scope() as session:
-            _, branch, item = self._validate_context(session, company_id, branch_id, item_id)
+        def _execute(sess: Session) -> Dict[str, Any]:
+            _, branch, item = self._validate_context(sess, company_id, branch_id, item_id)
             clean_cid = str(company_id).strip()
             clean_bid = branch.id
             clean_iid = item.id
 
             if idempotency_key:
-                existing_m = session.scalar(
+                existing_m = sess.scalar(
                     select(StockMovement).where(
                         and_(
                             StockMovement.company_id == clean_cid,
@@ -882,7 +912,7 @@ class TraditionalInventoryService:
                     )
                 )
                 if existing_m:
-                    bal = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+                    bal = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
                     return {
                         "success": True,
                         "movement_id": existing_m.id,
@@ -892,7 +922,7 @@ class TraditionalInventoryService:
                         "new_balance": scaled_to_qty(bal.current_qty_scaled),
                     }
 
-            balance = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+            balance = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
             balance.current_qty_scaled += scaled_delta
             balance.updated_at = utc_now()
 
@@ -911,8 +941,8 @@ class TraditionalInventoryService:
                 user_id=user_id,
                 created_at=utc_now(),
             )
-            session.add(movement)
-            session.flush()
+            sess.add(movement)
+            sess.flush()
 
             return {
                 "success": True,
@@ -926,6 +956,11 @@ class TraditionalInventoryService:
                 "timestamp": movement.created_at.isoformat(),
             }
 
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
     def record_purchase_return(
         self,
         company_id: str,
@@ -938,7 +973,8 @@ class TraditionalInventoryService:
         reference_id: Optional[str] = None,
         idempotency_key: Optional[str] = None,
         notes: Optional[str] = None,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
         Records a Purchase Return (Debit Note).
@@ -950,14 +986,14 @@ class TraditionalInventoryService:
         dec_cost = parse_decimal_cost(unit_cost, "Unit Cost")
         scaled_delta = qty_to_scaled(dec_qty)
 
-        with self.db.session_scope() as session:
-            _, branch, item = self._validate_context(session, company_id, branch_id, item_id)
+        def _execute(sess: Session) -> Dict[str, Any]:
+            _, branch, item = self._validate_context(sess, company_id, branch_id, item_id)
             clean_cid = str(company_id).strip()
             clean_bid = branch.id
             clean_iid = item.id
 
             if idempotency_key:
-                existing_m = session.scalar(
+                existing_m = sess.scalar(
                     select(StockMovement).where(
                         and_(
                             StockMovement.company_id == clean_cid,
@@ -966,7 +1002,7 @@ class TraditionalInventoryService:
                     )
                 )
                 if existing_m:
-                    bal = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+                    bal = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
                     return {
                         "success": True,
                         "movement_id": existing_m.id,
@@ -976,7 +1012,7 @@ class TraditionalInventoryService:
                         "new_balance": scaled_to_qty(bal.current_qty_scaled),
                     }
 
-            balance = self._get_or_create_stock_balance(session, clean_cid, clean_bid, clean_iid)
+            balance = self._get_or_create_stock_balance(sess, clean_cid, clean_bid, clean_iid)
 
             if not allow_negative_stock and balance.current_qty_scaled < scaled_delta:
                 available = scaled_to_qty(balance.current_qty_scaled)
@@ -1003,8 +1039,8 @@ class TraditionalInventoryService:
                 user_id=user_id,
                 created_at=utc_now(),
             )
-            session.add(movement)
-            session.flush()
+            sess.add(movement)
+            sess.flush()
 
             return {
                 "success": True,
@@ -1017,6 +1053,11 @@ class TraditionalInventoryService:
                 "item_id": clean_iid,
                 "timestamp": movement.created_at.isoformat(),
             }
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
 
     # -------------------------------------------------------------------------
     # 8. Ledger History, Breakdown & Audit Reconciliation

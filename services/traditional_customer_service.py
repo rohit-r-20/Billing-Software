@@ -13,6 +13,11 @@ from sqlalchemy.exc import IntegrityError
 
 from db.traditional_database import traditional_db_manager, TraditionalDatabaseManager
 from db.traditional_models import Account, utc_now
+from services.traditional_accounting_service import (
+    TraditionalAccountingService,
+    creditor_account_filter,
+    debtor_account_filter,
+)
 from core.logging_config import logger
 
 
@@ -172,6 +177,7 @@ class TraditionalCustomerService:
         search_term: Optional[str] = None,
         active_only: bool = True,
         account_type: Optional[str] = None,
+        limit: Optional[int] = 500,
     ) -> List[Dict[str, Any]]:
         """List accounts for company. By default filters customers (Debtor, Both)."""
         with self.db.read_session_scope() as session:
@@ -182,14 +188,14 @@ class TraditionalCustomerService:
                 if at_upper == "ALL":
                     pass  # No type filter
                 elif at_upper == "DEBTOR":
-                    query = query.where(Account.account_type.in_(["Debtor", "Both"]))
+                    query = query.where(debtor_account_filter())
                 elif at_upper == "CREDITOR":
-                    query = query.where(Account.account_type.in_(["Creditor", "Both"]))
+                    query = query.where(creditor_account_filter())
                 else:
                     query = query.where(Account.account_type == account_type)
             else:
                 # Default: customers (Debtor and Both)
-                query = query.where(Account.account_type.in_(["Debtor", "Both"]))
+                query = query.where(debtor_account_filter())
 
             if active_only:
                 query = query.where(Account.is_active == True)
@@ -206,6 +212,8 @@ class TraditionalCustomerService:
                 )
 
             query = query.order_by(Account.name.asc())
+            if limit is not None and limit > 0:
+                query = query.limit(limit)
             accounts = session.scalars(query).all()
             return [_account_to_dict(a) for a in accounts]
 

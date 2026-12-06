@@ -48,7 +48,7 @@ def get_file_hash(path: Path) -> Optional[str]:
 TEST_CORE_DB_PATH = config.DATA_DIR / "test_sales_purchase_core.db"
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def setup_test_environment():
     """Ensure Traditional migrations and Core SQLite migrations are applied to isolated test DB."""
     if TEST_CORE_DB_PATH.exists():
@@ -64,6 +64,9 @@ def setup_test_environment():
     test_core_db = DatabaseManager(f"sqlite:///{TEST_CORE_DB_PATH.resolve().as_posix()}")
     test_core_db.run_migrations()
 
+    orig_billing_db = billing_service.db
+    orig_purchase_db = purchase_service.db
+
     # Point billing and purchase services to test_core_db
     billing_service.db = test_core_db
     purchase_service.db = test_core_db
@@ -72,6 +75,9 @@ def setup_test_environment():
     traditional_db_manager.ensure_initialized()
 
     yield
+
+    billing_service.db = orig_billing_db
+    purchase_service.db = orig_purchase_db
 
     if TEST_CORE_DB_PATH.exists():
         try:
@@ -314,15 +320,24 @@ def test_03_sales_return_printing(test_company, committed_sales_invoice):
     assert os.path.exists(exp["file_path"])
 
 
-def test_04_purchase_invoice_printing(test_company):
+def test_04_purchase_invoice_printing():
     """Verify Purchase Invoice printing with supplier details, supplier bill no, and purchase items."""
-    cid = test_company["company_id"]
+    fast_cid = f"test-comp-fast-{uuid.uuid4().hex[:8]}"
+    fast_bid = f"test-br-fast-{uuid.uuid4().hex[:8]}"
     pur_id = str(uuid.uuid4())
     pur_vch_no = f"PUR-26-{uuid.uuid4().hex[:5].upper()}"
 
     from services.purchase_service import purchase_service
     with purchase_service.db.get_connection() as conn:
         cur = conn.cursor()
+        cur.execute(
+            "INSERT OR REPLACE INTO companies (id, code, name, fin_year, gstin, state) VALUES (?, ?, ?, ?, ?, ?);",
+            (fast_cid, f"CP_{uuid.uuid4().hex[:6]}", "Matrix Fast Solutions Ltd", "2026-2027", "33ABCDE1234F1Z5", "Tamil Nadu (33)")
+        )
+        cur.execute(
+            "INSERT OR REPLACE INTO branches (id, company_id, code, name) VALUES (?, ?, ?, ?);",
+            (fast_bid, fast_cid, "BR01", "Apex Main Branch")
+        )
         cur.execute("""
             INSERT INTO purchase_vouchers (
                 id, company_id, branch_id, vch_no, supplier_invoice_no, supplier_invoice_date,
@@ -332,7 +347,7 @@ def test_04_purchase_invoice_printing(test_company):
             ) VALUES (?, ?, ?, ?, 'SUPP-INV-9988', '15-11-2026', '16-11-2026', 'Apex Component Suppliers',
                      '33SUPPL1234F1Z0', '12 Industrial Area, Salem', 'Tamil Nadu (33)', 'CREDIT',
                      10000.0, 0.0, 10000.0, 900.0, 900.0, 0.0, 0.0, 11800.0, 5000.0, 6800.0);
-        """, (pur_id, cid, test_company["branch_id"], pur_vch_no))
+        """, (pur_id, fast_cid, fast_bid, pur_vch_no))
 
         cur.execute("""
             INSERT INTO purchase_voucher_items (
@@ -344,13 +359,13 @@ def test_04_purchase_invoice_printing(test_company):
         conn.commit()
 
     # Print Purchase Invoice
-    p_res = voucher_print_service.print_voucher(cid, "purchase_invoice", pur_id, paper_format="a4", copies=1)
+    p_res = voucher_print_service.print_voucher(fast_cid, "purchase_invoice", pur_id, paper_format="a4", copies=1)
     assert p_res["success"] is True
     assert p_res["data"]["voucher_number"] == pur_vch_no
     assert os.path.exists(p_res["data"]["file_path"])
 
     # Verify record data integrity
-    vch_rec = voucher_print_service.get_voucher_record(cid, "purchase_invoice", pur_id)
+    vch_rec = voucher_print_service.get_voucher_record(fast_cid, "purchase_invoice", pur_id)
     assert vch_rec["supplier_name"] == "Apex Component Suppliers"
     assert vch_rec["supplier_invoice_no"] == "SUPP-INV-9988"
     assert vch_rec["grand_total"] == 11800.0

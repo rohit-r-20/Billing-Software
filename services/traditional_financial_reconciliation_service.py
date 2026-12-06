@@ -28,6 +28,7 @@ from db.traditional_models import (
     SupplierPayment,
     PaymentAllocation,
     SaleInvoice,
+    SaleReturn,
     Account,
     AccountGroup,
     AccountGroupMapping,
@@ -38,9 +39,12 @@ from db.traditional_models import (
 )
 from services.traditional_accounting_service import (
     TraditionalAccountingService,
+    debtor_account_filter,
+    creditor_account_filter,
     round_money,
 )
 from services.traditional_payment_service import (
+    COMMITTED_RETURN_STATUSES,
     TraditionalPaymentService,
 )
 from core.logging_config import logger
@@ -121,10 +125,13 @@ class TraditionalFinancialReconciliationService:
         """
         Reconciles Customer Accounts Receivable:
         GL Control Account Balance (Debits minus Credits) must exactly equal:
-        Sum(Unpaid/Partially Paid Invoices) - Sum(Unallocated Advance Receipts).
+        Sum(Unpaid/Partially Paid Invoices) - Sum(Unallocated Advance Receipts)
+        - Sum(Unapplied Sales Return Credits).
 
         Formula:
-            Difference = GL Control Balance - (Invoice Outstanding - Unallocated Advances)
+            Difference = GL Control Balance - (
+                Invoice Outstanding - Unallocated Advances - Unapplied Return Credits
+            )
             Status = BALANCED if Difference == 0.00 else MISMATCHED
         """
         def _execute(sess: Session):
@@ -133,7 +140,7 @@ class TraditionalFinancialReconciliationService:
             query = select(Account).where(
                 and_(
                     Account.company_id == company_id,
-                    Account.account_type.in_(["Debtor", "Both"]),
+                    debtor_account_filter(),
                     Account.is_active == True,
                 )
             )
@@ -145,6 +152,7 @@ class TraditionalFinancialReconciliationService:
             results = []
             total_gl = Decimal("0.00")
             total_subledger = Decimal("0.00")
+            total_company_unapplied_credits = Decimal("0.00")
             mismatched_count = 0
 
             for cust in customers:
@@ -174,10 +182,14 @@ class TraditionalFinancialReconciliationService:
                 cust_invoice_outstanding = Decimal("0.00")
                 unpaid_inv_count = 0
                 for inv in invoices:
-                    if norm_as_of and _normalize_date(inv.vch_date) > norm_as_of:
+                    inv_norm = _normalize_date(inv.vch_date)
+                    if norm_as_of and inv_norm and inv_norm > norm_as_of:
                         continue
                     inv_out_dict = self.payment_service.get_customer_invoice_outstanding(
-                        company_id=company_id, invoice_id=inv.id, session=sess
+                        company_id=company_id,
+                        invoice_id=inv.id,
+                        as_of_date=as_of_date,
+                        session=sess,
                     )
                     inv_out = Decimal(inv_out_dict["outstanding_amount"])
                     if inv_out > Decimal("0.00"):
@@ -196,11 +208,45 @@ class TraditionalFinancialReconciliationService:
                     )
                 ).all()
                 if norm_as_of:
-                    advances = [r for r in advances if _normalize_date(r.receipt_date) <= norm_as_of]
+                    advances = [
+                        r for r in advances
+                        if _normalize_date(r.receipt_date) and _normalize_date(r.receipt_date) <= norm_as_of
+                    ]
                 total_advances = sum((Decimal(str(r.unallocated_amount)) for r in advances), Decimal("0.00"))
 
-                # 4. Net Subledger Balance = Invoices - Advances
-                subledger_net = cust_invoice_outstanding - total_advances
+                # 4. Unapplied Sales Return Credits (B2.4)
+                cust_returns = sess.scalars(
+                    select(SaleReturn).where(
+                        and_(
+                            SaleReturn.company_id == company_id,
+                            SaleReturn.account_id == cust.id,
+                            SaleReturn.status.in_(COMMITTED_RETURN_STATUSES),
+                        )
+                    )
+                ).all()
+                if norm_as_of:
+                    cust_returns = [
+                        sr for sr in cust_returns
+                        if _normalize_date(sr.return_date) and _normalize_date(sr.return_date) <= norm_as_of
+                    ]
+
+                total_unapplied_credits = Decimal("0.00")
+                unapplied_returns_count = 0
+                for sr in cust_returns:
+                    c_status = self.payment_service.get_sales_return_credit_status(
+                        company_id=company_id,
+                        return_id=sr.id,
+                        as_of_date=as_of_date,
+                        session=sess,
+                    )
+                    avail_credit = Decimal(str(c_status.get("available_credit", "0.00")))
+                    if avail_credit > Decimal("0.00"):
+                        total_unapplied_credits += avail_credit
+                        unapplied_returns_count += 1
+                total_unapplied_credits = round_money(total_unapplied_credits)
+
+                # 5. Net Subledger Balance = Invoices - Advances - Unapplied Return Credits
+                subledger_net = round_money(cust_invoice_outstanding - total_advances - total_unapplied_credits)
                 diff = round_money(net_gl_ar - subledger_net)
                 is_balanced = (diff == Decimal("0.00"))
 
@@ -209,6 +255,7 @@ class TraditionalFinancialReconciliationService:
 
                 total_gl += net_gl_ar
                 total_subledger += subledger_net
+                total_company_unapplied_credits += total_unapplied_credits
 
                 results.append({
                     "customer_account_id": cust.id,
@@ -218,11 +265,13 @@ class TraditionalFinancialReconciliationService:
                     "gl_balance_type": gl_tag,
                     "subledger_invoices_outstanding": str(cust_invoice_outstanding),
                     "subledger_unallocated_advances": str(total_advances),
+                    "subledger_unapplied_return_credits": str(total_unapplied_credits),
                     "subledger_net_balance": str(subledger_net),
                     "difference": str(diff),
                     "status": "BALANCED" if is_balanced else "MISMATCHED",
                     "unpaid_invoices_count": unpaid_inv_count,
                     "unallocated_receipts_count": len(advances),
+                    "unapplied_returns_count": unapplied_returns_count,
                     "discrepancy_details": None if is_balanced else (
                         f"GL AR ({net_gl_ar}) differs from Subledger Net AR ({subledger_net}) by {diff}"
                     ),
@@ -237,6 +286,7 @@ class TraditionalFinancialReconciliationService:
                 "status": overall_status,
                 "total_gl_control_balance": str(total_gl),
                 "total_subledger_balance": str(total_subledger),
+                "total_unapplied_return_credits": str(round_money(total_company_unapplied_credits)),
                 "total_difference": str(total_diff),
                 "customer_count": len(customers),
                 "mismatched_count": mismatched_count,
@@ -274,7 +324,7 @@ class TraditionalFinancialReconciliationService:
             query = select(Account).where(
                 and_(
                     Account.company_id == company_id,
-                    Account.account_type.in_(["Creditor", "Both"]),
+                    creditor_account_filter(),
                     Account.is_active == True,
                 )
             )
@@ -325,6 +375,29 @@ class TraditionalFinancialReconciliationService:
                         continue
                     total_purchased_credit += Decimal(str(pl[1]))
 
+                # 2b. Total Purchase Returns (Debit Notes) Debited to Supplier
+                pr_lines_q = (
+                    select(
+                        JournalEntry.voucher_date,
+                        JournalEntryLine.debit,
+                    )
+                    .join(JournalEntry, JournalEntry.id == JournalEntryLine.journal_id)
+                    .where(
+                        and_(
+                            JournalEntry.company_id == company_id,
+                            JournalEntry.status == "POSTED",
+                            JournalEntry.voucher_type == "PURCHASE_RETURN",
+                            JournalEntryLine.account_id == supp.id,
+                        )
+                    )
+                )
+                pr_lines = sess.execute(pr_lines_q).all()
+                total_purchase_returns = Decimal("0.00")
+                for prl in pr_lines:
+                    if norm_as_of and _normalize_date(prl[0]) > norm_as_of:
+                        continue
+                    total_purchase_returns += Decimal(str(prl[1]))
+
                 # 3. Sum Allocations and Discounts against Supplier's Bills from POSTED Payments
                 alloc_lines_q = (
                     select(
@@ -351,7 +424,8 @@ class TraditionalFinancialReconciliationService:
                     total_discounts += Decimal(str(al[2]))
 
                 bills_outstanding = max(
-                    Decimal("0.00"), total_purchased_credit - total_allocated_to_bills - total_discounts
+                    Decimal("0.00"),
+                    total_purchased_credit - total_purchase_returns - total_allocated_to_bills - total_discounts,
                 )
 
                 # 4. Unallocated Advance Payments
@@ -998,6 +1072,133 @@ class TraditionalFinancialReconciliationService:
                         "total_anomalies": audit_res["total_anomalies_count"],
                     },
                 },
+            }
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
+
+    def audit_sales_invoices_payment_status(
+        self,
+        company_id: str,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Conducts a strictly read-only audit of sales invoice payment statuses against
+        authoritative outstanding balances and allocation histories.
+
+        Identifies:
+        1. UNPAID invoices with settlement allocations.
+        2. PARTIALLY PAID invoices whose outstanding is zero.
+        3. PAID invoices with non-zero outstanding.
+        4. Invoices carrying allocations from REVERSED or CANCELLED receipts.
+        5. CANCELLED or REVERSED invoices carrying active settlement status.
+        6. Cross-company allocation leaks.
+        7. Orphaned receipt allocations.
+        8. Monetary rounding anomalies.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+
+        def _execute(sess: Session):
+            self._validate_company(sess, company_id)
+
+            invoices = sess.scalars(
+                select(SaleInvoice).where(SaleInvoice.company_id == company_id)
+            ).all()
+
+            discrepancies = []
+            clean_count = 0
+
+            for inv in invoices:
+                inv_discrepancies = []
+                grand_total = Decimal(str(inv.grand_total or "0.00"))
+                doc_status = str(inv.status or "").strip().upper()
+
+                # Fetch all allocations for this invoice, regardless of receipt status
+                all_allocs = sess.execute(
+                    select(ReceiptAllocation, CustomerReceipt)
+                    .outerjoin(CustomerReceipt, CustomerReceipt.id == ReceiptAllocation.receipt_id)
+                    .where(ReceiptAllocation.invoice_id == inv.id)
+                ).all()
+
+                valid_allocated = Decimal("0.00")
+                valid_discount = Decimal("0.00")
+                reversed_alloc_count = 0
+                cross_company_alloc_count = 0
+                orphan_alloc_count = 0
+
+                for alloc, rcpt in all_allocs:
+                    if not rcpt:
+                        orphan_alloc_count += 1
+                        inv_discrepancies.append(f"Orphaned allocation '{alloc.id}' without CustomerReceipt.")
+                        continue
+                    if rcpt.company_id != company_id:
+                        cross_company_alloc_count += 1
+                        inv_discrepancies.append(
+                            f"Allocation '{alloc.id}' references foreign company receipt '{rcpt.id}' ({rcpt.company_id})."
+                        )
+                    if rcpt.status == "POSTED":
+                        valid_allocated += Decimal(str(alloc.allocated_amount or "0.00"))
+                        valid_discount += Decimal(str(alloc.discount_amount or "0.00"))
+                    elif rcpt.status in ("REVERSED", "CANCELLED"):
+                        reversed_alloc_count += 1
+
+                is_immediate_paid = self.payment_service._is_immediate_paid_invoice(inv)
+                if is_immediate_paid:
+                    calculated_outstanding = Decimal("0.00")
+                    expected_status = "PAID"
+                elif doc_status in ("CANCELLED", "VOID", "REVERSED", "DRAFT"):
+                    calculated_outstanding = max(Decimal("0.00"), grand_total - valid_allocated - total_discount) if False else max(Decimal("0.00"), grand_total - valid_allocated - valid_discount)
+                    expected_status = doc_status
+                else:
+                    out_info = self.payment_service.get_customer_invoice_outstanding(
+                        company_id=company_id,
+                        invoice_id=inv.id,
+                        session=sess,
+                    )
+                    calculated_outstanding = Decimal(str(out_info["outstanding_amount"]))
+                    expected_status = str(out_info["payment_status"])
+
+                # Authoritative expected payment status validation
+                if doc_status in ("CANCELLED", "VOID", "REVERSED", "DRAFT"):
+                    if valid_allocated > Decimal("0.00") or valid_discount > Decimal("0.00"):
+                        inv_discrepancies.append(
+                            f"Invoice is {doc_status} but has active posted settlement allocations (Total: {valid_allocated + valid_discount})."
+                        )
+
+                # Check persisted status vs expected status
+                if doc_status not in ("CANCELLED", "VOID", "REVERSED", "DRAFT"):
+                    if doc_status != expected_status:
+                        inv_discrepancies.append(
+                            f"Status mismatch: persisted='{doc_status}', authoritative='{expected_status}' "
+                            f"(GrandTotal={grand_total}, Allocated={valid_allocated}, Discount={valid_discount}, Outstanding={calculated_outstanding})."
+                        )
+
+                if inv_discrepancies:
+                    discrepancies.append({
+                        "invoice_id": inv.id,
+                        "voucher_number": inv.voucher_number,
+                        "grand_total": str(grand_total),
+                        "persisted_status": doc_status,
+                        "expected_status": expected_status,
+                        "calculated_outstanding": str(calculated_outstanding),
+                        "total_valid_allocated": str(valid_allocated),
+                        "total_valid_discount": str(valid_discount),
+                        "reversed_allocations_count": reversed_alloc_count,
+                        "issues": inv_discrepancies,
+                    })
+                else:
+                    clean_count += 1
+
+            return {
+                "status": "CLEAN" if len(discrepancies) == 0 else "DISCREPANCIES_FOUND",
+                "company_id": company_id,
+                "total_invoices_audited": len(invoices),
+                "clean_invoices_count": clean_count,
+                "discrepancies_count": len(discrepancies),
+                "discrepancies": discrepancies,
             }
 
         if session is not None:

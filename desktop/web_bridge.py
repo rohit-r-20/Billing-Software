@@ -4,9 +4,11 @@ Exposes specific, validated Python service methods to the JavaScript frontend.
 Never allows arbitrary SQL or unrestricted system access.
 """
 import os
+import base64
 import json
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 import secrets
@@ -44,6 +46,7 @@ from services.inventory_config_service import inventory_config_service
 from services.backup_service import backup_service
 from services.reporting_service import reporting_service
 from services.migration_service import migration_service
+from services.data_import_engine import DataImportMigrationEngine
 from services.demo_product_service import demo_product_service
 from services.mobile_scanner_service import mobile_scanner_service
 from services.supplier_service import supplier_service
@@ -54,6 +57,11 @@ from services.barcode_service import barcode_service
 from db.database import db_manager
 from core.configuration import config
 from core.logging_config import logger
+
+
+def _parse_decimal_json(raw: str) -> Any:
+    """Parse JSON payloads safely with float tokens decoded as exact Decimal."""
+    return json.loads(raw, parse_float=Decimal)
 
 from services.traditional_company_service import TraditionalCompanyService
 from services.traditional_user_service import TraditionalUserService
@@ -80,6 +88,19 @@ from services.traditional_recovery_token import (
 from services.traditional_accounting_service import TraditionalAccountingService
 from services.traditional_payment_service import TraditionalPaymentService
 from services.traditional_financial_reconciliation_service import TraditionalFinancialReconciliationService
+from services.traditional_ar_ageing_service import TraditionalARAgeingService
+from services.traditional_ar_control_service import TraditionalARControlService
+from services.traditional_customer_credit_service import (
+    TraditionalCustomerCreditService,
+    CreditPolicyBreachError,
+)
+from services.traditional_collections_service import (
+    TraditionalCollectionsService,
+    CollectionsValidationError,
+    ReceiptReconciliationError,
+    PartialReceiptError,
+)
+from services.traditional_quotation_service import TraditionalQuotationService
 from db.traditional_database import traditional_db_manager
 
 
@@ -94,31 +115,190 @@ class BackendBridge(QObject):
         super().__init__(parent)
         self.parent_window = parent
         self._authenticated_session: Optional[Dict[str, Any]] = None
-        # Traditional Billing session and services
+        # Traditional Billing session and services.
+        # Do NOT trigger automatic schema migrations here; startup checks or explicit cutover handle schema readiness.
         self._traditional_session: Optional[TraditionalSession] = None
-        try:
-            traditional_db_manager.ensure_initialized()
-        except Exception as e:
-            logger.error(f"Failed to ensure Traditional Billing DB is initialized: {e}")
         self._traditional_auth_service = TraditionalAuthService(traditional_db_manager, traditional_session_registry)
         self._traditional_company_service = TraditionalCompanyService(traditional_db_manager)
         self._traditional_user_service = TraditionalUserService(traditional_db_manager, traditional_session_registry)
-        self._traditional_product_service = TraditionalProductService(traditional_db_manager)
-        self._traditional_customer_service = TraditionalCustomerService(traditional_db_manager)
-        self._traditional_dashboard_service = TraditionalDashboardService(traditional_db_manager)
-        self._traditional_recovery_service = TraditionalRecoveryService(traditional_db_manager)
-        self._traditional_accounting_service = TraditionalAccountingService(traditional_db_manager)
-        self._traditional_payment_service = TraditionalPaymentService(
-            traditional_db_manager, accounting_service=self._traditional_accounting_service
-        )
-        self._traditional_recon_service = TraditionalFinancialReconciliationService(
-            db_manager=traditional_db_manager,
-            accounting_service=self._traditional_accounting_service,
-            payment_service=self._traditional_payment_service,
-        )
+        # Lazy-loaded Traditional domain services (initialized on demand per module for 2 GB RAM efficiency)
+        self._lazy_trad_product_service = None
+        self._lazy_trad_customer_service = None
+        self._lazy_trad_dashboard_service = None
+        self._lazy_trad_recovery_service = None
+        self._lazy_trad_accounting_service = None
+        self._lazy_trad_payment_service = None
+        self._lazy_trad_recon_service = None
+        self._lazy_trad_ar_ageing_service = None
+        self._lazy_trad_ar_control_service = None
+        self._lazy_trad_customer_credit_service = None
+        self._lazy_trad_collections_service = None
+        self._lazy_trad_quotation_service = None
+        self._lazy_data_import_engine = None
         # Register mobile scanner callbacks
         mobile_scanner_service.scan_callback = self._on_mobile_scan
         mobile_scanner_service.status_callback = self._on_mobile_status
+
+    @property
+    def _traditional_accounting_service(self):
+        if self._lazy_trad_accounting_service is None:
+            self._lazy_trad_accounting_service = TraditionalAccountingService(traditional_db_manager)
+        return self._lazy_trad_accounting_service
+
+    @_traditional_accounting_service.setter
+    def _traditional_accounting_service(self, val):
+        self._lazy_trad_accounting_service = val
+
+    @property
+    def _traditional_payment_service(self):
+        if self._lazy_trad_payment_service is None:
+            self._lazy_trad_payment_service = TraditionalPaymentService(
+                traditional_db_manager, accounting_service=self._traditional_accounting_service
+            )
+        return self._lazy_trad_payment_service
+
+    @_traditional_payment_service.setter
+    def _traditional_payment_service(self, val):
+        self._lazy_trad_payment_service = val
+
+    @property
+    def _traditional_recon_service(self):
+        if self._lazy_trad_recon_service is None:
+            self._lazy_trad_recon_service = TraditionalFinancialReconciliationService(
+                db_manager=traditional_db_manager,
+                accounting_service=self._traditional_accounting_service,
+                payment_service=self._traditional_payment_service,
+            )
+        return self._lazy_trad_recon_service
+
+    @_traditional_recon_service.setter
+    def _traditional_recon_service(self, val):
+        self._lazy_trad_recon_service = val
+
+    @property
+    def _traditional_ar_ageing_service(self):
+        if self._lazy_trad_ar_ageing_service is None:
+            self._lazy_trad_ar_ageing_service = TraditionalARAgeingService(
+                db_manager=traditional_db_manager,
+                accounting_service=self._traditional_accounting_service,
+                payment_service=self._traditional_payment_service,
+            )
+        return self._lazy_trad_ar_ageing_service
+
+    @_traditional_ar_ageing_service.setter
+    def _traditional_ar_ageing_service(self, val):
+        self._lazy_trad_ar_ageing_service = val
+
+    @property
+    def _traditional_ar_control_service(self):
+        if self._lazy_trad_ar_control_service is None:
+            self._lazy_trad_ar_control_service = TraditionalARControlService(
+                db_manager=traditional_db_manager,
+                payment_service=self._traditional_payment_service,
+                accounting_service=self._traditional_accounting_service,
+                ar_ageing_service=self._traditional_ar_ageing_service,
+            )
+        return self._lazy_trad_ar_control_service
+
+    @_traditional_ar_control_service.setter
+    def _traditional_ar_control_service(self, val):
+        self._lazy_trad_ar_control_service = val
+
+    @property
+    def _traditional_customer_credit_service(self):
+        if self._lazy_trad_customer_credit_service is None:
+            self._lazy_trad_customer_credit_service = TraditionalCustomerCreditService(
+                db_manager=traditional_db_manager,
+                payment_service=self._traditional_payment_service,
+                accounting_service=self._traditional_accounting_service,
+                ar_ageing_service=self._traditional_ar_ageing_service,
+            )
+        return self._lazy_trad_customer_credit_service
+
+    @_traditional_customer_credit_service.setter
+    def _traditional_customer_credit_service(self, val):
+        self._lazy_trad_customer_credit_service = val
+
+    @property
+    def _traditional_product_service(self):
+        if self._lazy_trad_product_service is None:
+            svc = TraditionalProductService(traditional_db_manager)
+            svc._customer_credit_service = self._traditional_customer_credit_service
+            self._lazy_trad_product_service = svc
+        return self._lazy_trad_product_service
+
+    @_traditional_product_service.setter
+    def _traditional_product_service(self, val):
+        self._lazy_trad_product_service = val
+
+    @property
+    def _traditional_customer_service(self):
+        if self._lazy_trad_customer_service is None:
+            self._lazy_trad_customer_service = TraditionalCustomerService(traditional_db_manager)
+        return self._lazy_trad_customer_service
+
+    @_traditional_customer_service.setter
+    def _traditional_customer_service(self, val):
+        self._lazy_trad_customer_service = val
+
+    @property
+    def _traditional_dashboard_service(self):
+        if self._lazy_trad_dashboard_service is None:
+            self._lazy_trad_dashboard_service = TraditionalDashboardService(traditional_db_manager)
+        return self._lazy_trad_dashboard_service
+
+    @_traditional_dashboard_service.setter
+    def _traditional_dashboard_service(self, val):
+        self._lazy_trad_dashboard_service = val
+
+    @property
+    def _traditional_recovery_service(self):
+        if self._lazy_trad_recovery_service is None:
+            self._lazy_trad_recovery_service = TraditionalRecoveryService(traditional_db_manager)
+        return self._lazy_trad_recovery_service
+
+    @_traditional_recovery_service.setter
+    def _traditional_recovery_service(self, val):
+        self._lazy_trad_recovery_service = val
+
+    @property
+    def _traditional_collections_service(self):
+        if self._lazy_trad_collections_service is None:
+            self._lazy_trad_collections_service = TraditionalCollectionsService(
+                db_manager=traditional_db_manager,
+                payment_service=self._traditional_payment_service,
+                ar_ageing_service=self._traditional_ar_ageing_service,
+                customer_credit_service=self._traditional_customer_credit_service,
+                accounting_service=self._traditional_accounting_service,
+            )
+        return self._lazy_trad_collections_service
+
+    @_traditional_collections_service.setter
+    def _traditional_collections_service(self, val):
+        self._lazy_trad_collections_service = val
+
+    @property
+    def _traditional_quotation_service(self):
+        if self._lazy_trad_quotation_service is None:
+            self._lazy_trad_quotation_service = TraditionalQuotationService(
+                db_manager=traditional_db_manager,
+                product_service=self._traditional_product_service,
+            )
+        return self._lazy_trad_quotation_service
+
+    @_traditional_quotation_service.setter
+    def _traditional_quotation_service(self, val):
+        self._lazy_trad_quotation_service = val
+
+    @property
+    def _data_import_engine(self):
+        if self._lazy_data_import_engine is None:
+            self._lazy_data_import_engine = DataImportMigrationEngine()
+        return self._lazy_data_import_engine
+
+    @_data_import_engine.setter
+    def _data_import_engine(self, val):
+        self._lazy_data_import_engine = val
 
     def _require_traditional_session(self) -> TraditionalSession:
         """Verify that an active, non-expired Traditional Billing session exists."""
@@ -173,6 +353,11 @@ class BackendBridge(QObject):
         Verify that an authenticated session exists (supporting both Fast Billing and Traditional Billing).
         Checks session validity, expiration, and returns unified session context.
         """
+        # 2. Check Traditional Billing session if active (prioritize when Fast cache is from traditional or mismatched)
+        if self._authenticated_session and self._authenticated_session.get("auth_source") == "traditional":
+            if not self._traditional_session or self._authenticated_session.get("session_id") != self._traditional_session.token:
+                self._authenticated_session = None
+
         # 1. Check Fast Billing session if active
         if self._authenticated_session:
             auth_at_str = self._authenticated_session.get("authenticated_at")
@@ -470,9 +655,14 @@ class BackendBridge(QObject):
     @pyqtSlot(str, result=str)
     def createCompany(self, json_data: str) -> str:
         try:
+            existing_companies = company_service.list_companies()
+            if existing_companies:
+                self._require_authorized_role("Administrator")
             data = json.loads(json_data)
             comp = company_service.create_company(data)
             return json.dumps({"success": True, "data": comp})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -488,10 +678,21 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def saveCompanyConfig(self, company_code: str, json_data: str) -> str:
         try:
+            session = self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             auth_cid = self._require_authorized_company(company_code)
             data = json.loads(json_data)
-            company_service.save_config(self._authenticated_session["company_code"], data)
+            target_code = session.get("company_code") or auth_cid
+            company_service.save_config(target_code, data)
             return json.dumps({"success": True})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -508,10 +709,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def saveAccount(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             acc = account_service.save_account(auth_cid, data)
             return json.dumps({"success": True, "data": acc}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -547,15 +751,19 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def deleteAccount(self, company_id: str, account_id: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             account_service.delete_account(auth_cid, account_id)
             return json.dumps({"success": True, "data": True})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(str, str, bool, result=str)
     def toggleAccountActive(self, company_id: str, account_id: str, is_active: bool) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             with account_service.db.get_connection() as conn:
                 cursor = conn.cursor()
@@ -647,10 +855,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def saveItem(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             it = catalogue_service.save_item(auth_cid, data)
             return json.dumps({"success": True, "data": it})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -743,6 +954,7 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def createSaleInvoice(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager", "Cashier")
             auth_cid = self._require_authorized_company(company_id)
             payload = json.loads(json_data)
             items = payload.get("items", [])
@@ -764,9 +976,12 @@ class BackendBridge(QObject):
                 vch_date=payload.get("vch_date"),
                 series=payload.get("series", "Main"),
                 narration=narration,
-                customer_category=payload.get("customer_category")
+                customer_category=payload.get("customer_category"),
+                idempotency_key=payload.get("idempotency_key"),
             )
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             logger.error(f"Error creating sale invoice: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -774,6 +989,7 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, str, result=str)
     def modifySaleInvoice(self, company_id: str, vch_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             payload = json.loads(json_data)
             items = payload.get("items", [])
@@ -832,7 +1048,7 @@ class BackendBridge(QObject):
             auth_cid = self._require_authorized_company(company_id)
             vch = billing_service.get_voucher_details(auth_cid, vch_id)
             if vch:
-                return json.dumps({"success": True, "data": vch})
+                return json.dumps({"success": True, "data": vch}, default=str)
             return json.dumps({"success": False, "error": "Voucher not found."})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
@@ -879,6 +1095,7 @@ class BackendBridge(QObject):
         enabled_by: str
     ) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             res = billing_service.set_daily_discount(
                 company_id=auth_cid,
@@ -889,6 +1106,8 @@ class BackendBridge(QObject):
                 enabled_by=enabled_by or "Admin"
             )
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             logger.error(f"Error setting daily discount: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -907,10 +1126,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def setCustomerCategoryDiscounts(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = billing_service.set_customer_category_discounts(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             logger.error(f"Error setting customer category discounts: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -951,10 +1173,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def saveSupplier(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = supplier_service.save_supplier(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -980,10 +1205,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def createPurchaseVoucher(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = purchase_service.create_purchase_voucher(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             logger.error(f"Error creating purchase voucher: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -991,10 +1219,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, str, result=str)
     def modifyPurchaseVoucher(self, company_id: str, voucher_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = purchase_service.modify_purchase_voucher(auth_cid, voucher_id, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             logger.error(f"Error modifying purchase voucher: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -1258,10 +1489,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def createPurchaseReturn(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = purchase_service.create_purchase_return(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -1269,10 +1503,13 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def createSalesReturn(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = billing_service.create_sales_return(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -1343,7 +1580,7 @@ class BackendBridge(QObject):
         try:
             auth_cid = self._require_authorized_company(company_id)
             res = inventory_service.get_stock_item_ledger(auth_cid, item_id, branch_id if branch_id else None)
-            return json.dumps({"success": True, "data": res})
+            return json.dumps({"success": True, "data": res}, default=str)
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -1465,20 +1702,26 @@ class BackendBridge(QObject):
     @pyqtSlot(str, str, result=str)
     def recordStockAdjustment(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = inventory_service.record_stock_adjustment(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(str, str, result=str)
     def recordStockTransfer(self, company_id: str, json_data: str) -> str:
         try:
+            self._require_authorized_role("Administrator", "Manager", "Store Manager")
             auth_cid = self._require_authorized_company(company_id)
             data = json.loads(json_data)
             res = inventory_service.record_stock_transfer(auth_cid, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -1875,27 +2118,23 @@ class BackendBridge(QObject):
     def getPaperConfig(self, paper_format: str, billing_mode: str) -> str:
         """Retrieves paper configuration for specified format and billing mode."""
         try:
+            self._require_authenticated()
             mode = (billing_mode or "traditional").lower()
+            comp_id, branch_id = self._resolve_company_and_branch(mode)
+            if not comp_id:
+                return json.dumps({"success": False, "error": "No active company found."})
             if mode == "traditional":
-                comp_id = None
-                branch_id = None
-                if self._traditional_session:
-                    comp_id = self._traditional_session.company_id
-                    branch_id = self._traditional_session.branch_id
-                else:
-                    with traditional_db_manager.read_session_scope() as session:
-                        from db.traditional_models import Company
-                        comp = session.query(Company).first()
-                        if comp:
-                            comp_id = comp.id
-                if not comp_id:
-                    return json.dumps({"success": False, "error": "No company found in Traditional Billing."})
                 cfg = paper_config_service.get_paper_config(comp_id, paper_format, branch_id)
-                return json.dumps({"success": True, "data": cfg})
             else:
-                comp_id = self._authenticated_session.get("company_id", "COMP0001") if self._authenticated_session else "COMP0001"
                 cfg = paper_config_service.get_fast_paper_config(comp_id, paper_format)
-                return json.dumps({"success": True, "data": cfg})
+            return json.dumps({"success": True, "data": cfg})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error getting paper configuration: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -1904,28 +2143,26 @@ class BackendBridge(QObject):
     def savePaperConfig(self, paper_format: str, config_json: str, billing_mode: str) -> str:
         """Saves paper configuration for specified format and billing mode."""
         try:
+            self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             mode = (billing_mode or "traditional").lower()
             data = json.loads(config_json)
+            comp_id, branch_id = self._resolve_company_and_branch(mode)
+            if not comp_id:
+                return json.dumps({"success": False, "error": "No active company found."})
             if mode == "traditional":
-                comp_id = None
-                branch_id = None
-                if self._traditional_session:
-                    comp_id = self._traditional_session.company_id
-                    branch_id = self._traditional_session.branch_id
-                else:
-                    with traditional_db_manager.read_session_scope() as session:
-                        from db.traditional_models import Company
-                        comp = session.query(Company).first()
-                        if comp:
-                            comp_id = comp.id
-                if not comp_id:
-                    return json.dumps({"success": False, "error": "No company found in Traditional Billing."})
                 res = paper_config_service.save_paper_config(comp_id, paper_format, data, branch_id)
-                return json.dumps({"success": True, "data": res})
             else:
-                comp_id = self._authenticated_session.get("company_id", "COMP0001") if self._authenticated_session else "COMP0001"
                 res = paper_config_service.save_fast_paper_config(comp_id, paper_format, data)
-                return json.dumps({"success": True, "data": res})
+            return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error saving paper configuration: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -1934,27 +2171,25 @@ class BackendBridge(QObject):
     def resetPaperConfig(self, paper_format: str, billing_mode: str) -> str:
         """Resets paper configuration for specified format and billing mode to defaults."""
         try:
+            self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             mode = (billing_mode or "traditional").lower()
+            comp_id, branch_id = self._resolve_company_and_branch(mode)
+            if not comp_id:
+                return json.dumps({"success": False, "error": "No active company found."})
             if mode == "traditional":
-                comp_id = None
-                branch_id = None
-                if self._traditional_session:
-                    comp_id = self._traditional_session.company_id
-                    branch_id = self._traditional_session.branch_id
-                else:
-                    with traditional_db_manager.read_session_scope() as session:
-                        from db.traditional_models import Company
-                        comp = session.query(Company).first()
-                        if comp:
-                            comp_id = comp.id
-                if not comp_id:
-                    return json.dumps({"success": False, "error": "No company found in Traditional Billing."})
                 res = paper_config_service.reset_paper_config(comp_id, paper_format, branch_id)
-                return json.dumps({"success": True, "data": res})
             else:
-                comp_id = self._authenticated_session.get("company_id", "COMP0001") if self._authenticated_session else "COMP0001"
                 res = paper_config_service.reset_fast_paper_config(comp_id, paper_format)
-                return json.dumps({"success": True, "data": res})
+            return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error resetting paper configuration: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -1963,11 +2198,19 @@ class BackendBridge(QObject):
     def testPrintPaper(self, printer_name: str, paper_format: str, config_json: str) -> str:
         """Executes a test print for the given paper format and configuration settings."""
         try:
+            self._require_authenticated()
             data = json.loads(config_json) if config_json else {}
             if printer_name:
                 data["default_printer"] = printer_name
             res = paper_config_service.generate_test_print(paper_format, data)
             return json.dumps(res)
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error executing test print: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -1977,27 +2220,46 @@ class BackendBridge(QObject):
     # =========================================================================
 
     def _resolve_company_and_branch(self, billing_mode: str) -> tuple[Optional[str], Optional[str]]:
+        session = self._require_authenticated()
         mode = (billing_mode or "traditional").lower()
-        comp_id = None
-        branch_id = None
         if mode == "traditional":
             if self._traditional_session:
-                comp_id = self._traditional_session.company_id
-                branch_id = self._traditional_session.branch_id
-            else:
-                with traditional_db_manager.read_session_scope() as session:
-                    from db.traditional_models import Company
-                    comp = session.query(Company).first()
-                    if comp:
-                        comp_id = comp.id
-        else:
-            comp_id = self._authenticated_session.get("company_id", "COMP0001") if self._authenticated_session else "COMP0001"
-        return comp_id, branch_id
+                validated = traditional_session_registry.get_session(self._traditional_session.token)
+                if not validated:
+                    self._traditional_session = None
+                    raise PermissionError("Session expired: Authenticated Traditional session has expired.")
+                self._traditional_session = validated
+                return validated.company_id, validated.branch_id
+
+            session_cid = str(session.get("company_id") or "").strip()
+            session_code = str(session.get("company_code") or "").strip()
+            with traditional_db_manager.read_session_scope() as trad_sess:
+                from db.traditional_models import Company
+                from sqlalchemy import or_
+                filters = []
+                if session_cid:
+                    filters.append(Company.id == session_cid)
+                if session_code:
+                    filters.append(Company.code == session_code)
+                if not filters:
+                    raise PermissionError("Authentication required: No company identity bound to session.")
+                comp = trad_sess.query(Company).filter(or_(*filters)).first()
+                if not comp:
+                    raise PermissionError(
+                        f"Access denied: Authenticated company '{session_code or session_cid}' is not authorized in Traditional Billing."
+                    )
+                return comp.id, session.get("branch_id")
+
+        comp_id = str(session.get("company_id") or "").strip()
+        if not comp_id:
+            raise PermissionError("Authentication required: Active session missing company context.")
+        return comp_id, session.get("branch_id")
 
     @pyqtSlot(str, str, result=str)
     def getBillLayoutConfig(self, voucher_type: str, billing_mode: str) -> str:
         """Retrieves bill layout configuration for specified voucher type and billing mode."""
         try:
+            self._require_authenticated()
             mode = (billing_mode or "traditional").lower()
             comp_id, branch_id = self._resolve_company_and_branch(mode)
             if not comp_id:
@@ -2008,6 +2270,13 @@ class BackendBridge(QObject):
             else:
                 cfg = bill_layout_service.get_fast_layout_config(comp_id, voucher_type)
             return json.dumps({"success": True, "data": cfg})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error getting bill layout config: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2016,6 +2285,9 @@ class BackendBridge(QObject):
     def saveBillLayoutConfig(self, voucher_type: str, config_json: str, billing_mode: str) -> str:
         """Saves bill layout configuration for specified voucher type and billing mode."""
         try:
+            self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             mode = (billing_mode or "traditional").lower()
             data = json.loads(config_json)
             comp_id, branch_id = self._resolve_company_and_branch(mode)
@@ -2027,6 +2299,13 @@ class BackendBridge(QObject):
             else:
                 res = bill_layout_service.save_fast_layout_config(comp_id, voucher_type, data)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error saving bill layout config: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2035,6 +2314,9 @@ class BackendBridge(QObject):
     def resetBillLayoutConfig(self, voucher_type: str, section: str, billing_mode: str) -> str:
         """Resets bill layout or a specific section for specified voucher type and billing mode."""
         try:
+            self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             mode = (billing_mode or "traditional").lower()
             comp_id, branch_id = self._resolve_company_and_branch(mode)
             if not comp_id:
@@ -2046,6 +2328,13 @@ class BackendBridge(QObject):
             else:
                 res = bill_layout_service.reset_fast_layout_config(comp_id, voucher_type)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error resetting bill layout config: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2054,6 +2343,9 @@ class BackendBridge(QObject):
     def duplicateBillLayoutConfig(self, from_voucher_type: str, to_voucher_type: str, billing_mode: str) -> str:
         """Duplicates an existing layout configuration to another voucher type."""
         try:
+            self._require_authorized_role(
+                "Administrator", "Admin", "System Administrator", "Owner", "Manager", "Store Manager", "Accountant"
+            )
             mode = (billing_mode or "traditional").lower()
             comp_id, branch_id = self._resolve_company_and_branch(mode)
             if not comp_id:
@@ -2064,6 +2356,13 @@ class BackendBridge(QObject):
             else:
                 res = bill_layout_service.duplicate_fast_layout_config(comp_id, from_voucher_type, to_voucher_type)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error duplicating bill layout config: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2072,12 +2371,20 @@ class BackendBridge(QObject):
     def getCompanyDetailsForBillLayout(self, billing_mode: str) -> str:
         """Returns actual company records for invoice header preview and printing."""
         try:
+            self._require_authenticated()
             mode = (billing_mode or "traditional").lower()
             comp_id, _ = self._resolve_company_and_branch(mode)
             if not comp_id:
                 return json.dumps({"success": False, "error": "No active company found."})
             details = bill_layout_service.get_company_details(comp_id)
             return json.dumps({"success": True, "data": details})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error loading company details for layout: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2086,6 +2393,7 @@ class BackendBridge(QObject):
     def renderInvoicePDF(self, voucher_type: str, paper_format: str, voucher_data_json: str, billing_mode: str) -> str:
         """Compiles an invoice PDF using Phase 1 Paper Settings, Phase 2 Layout Settings, and actual/sample voucher data."""
         try:
+            self._require_authenticated()
             mode = (billing_mode or "traditional").lower()
             comp_id, _ = self._resolve_company_and_branch(mode)
             if not comp_id:
@@ -2099,6 +2407,13 @@ class BackendBridge(QObject):
                 is_fast_billing=(mode != "traditional")
             )
             return json.dumps(res)
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error compiling invoice PDF: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2107,6 +2422,7 @@ class BackendBridge(QObject):
     def renderInvoiceThermal(self, voucher_type: str, voucher_data_json: str, billing_mode: str) -> str:
         """Formats an invoice thermal receipt using Phase 1 & 2 settings."""
         try:
+            self._require_authenticated()
             mode = (billing_mode or "traditional").lower()
             comp_id, _ = self._resolve_company_and_branch(mode)
             if not comp_id:
@@ -2119,6 +2435,13 @@ class BackendBridge(QObject):
                 is_fast_billing=(mode != "traditional")
             )
             return json.dumps({"success": True, "receipt_text": text})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             logger.error(f"Error formatting thermal invoice: {e}")
             return json.dumps({"success": False, "error": str(e)})
@@ -2366,38 +2689,84 @@ class BackendBridge(QObject):
     @pyqtSlot(str, result=str)
     def performBackup(self, external_path: str) -> str:
         try:
-            self._require_authenticated()
-            ext_dest = Path(external_path) if external_path.strip() else None
+            self._require_authorized_role("Administrator", "Admin", "System Administrator", "Owner")
+            ext_dest = Path(external_path) if external_path and external_path.strip() else None
             res = backup_service.perform_backup(external_dest=ext_dest)
             return json.dumps({"success": True, "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(result=str)
     def listBackups(self) -> str:
         try:
-            self._require_authenticated()
+            self._require_authorized_role("Administrator", "Admin", "System Administrator", "Owner")
             backups = backup_service.list_backups()
             return json.dumps({"success": True, "data": backups})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
+        except Exception as e:
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def preflightBackup(self, filepath: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Admin", "System Administrator", "Owner")
+            res = backup_service.preflight_restore(filepath)
+            return json.dumps({"success": bool(res.get("valid")), "data": res})
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
     @pyqtSlot(str, result=str)
     def restoreBackup(self, filepath: str) -> str:
         try:
-            self._require_authenticated()
+            self._require_authorized_role("Administrator", "Admin", "System Administrator", "Owner")
             res = backup_service.restore_from_file(filepath)
             return json.dumps(res)
+        except PermissionError as pe:
+            return json.dumps({
+                "success": False,
+                "message": str(pe),
+                "error": str(pe),
+                "authenticated": bool(self._authenticated_session or self._traditional_session),
+                "permission_denied": "Access denied" in str(pe),
+            })
         except Exception as e:
-            return json.dumps({"success": False, "message": str(e)})
+            return json.dumps({"success": False, "message": str(e), "error": str(e)})
 
     # --- Reports ---
     @pyqtSlot(str, str, result=str)
     def getReport(self, company_id: str, report_type: str) -> str:
+        return self.getReportFiltered(company_id, report_type, "", "")
+
+    @pyqtSlot(str, str, str, str, result=str)
+    def getReportFiltered(self, company_id: str, report_type: str, from_date: str, to_date: str) -> str:
         try:
             auth_cid = self._require_authorized_company(company_id)
             if report_type == "daily_sales":
-                data = reporting_service.get_daily_sales_report(auth_cid)
+                data = reporting_service.get_daily_sales_report(
+                    auth_cid,
+                    from_date=from_date.strip() if from_date else None,
+                    to_date=to_date.strip() if to_date else None,
+                )
             elif report_type == "payment_summary":
                 data = reporting_service.get_payment_summary(auth_cid)
             elif report_type == "gst_summary":
@@ -2448,10 +2817,12 @@ class BackendBridge(QObject):
     @pyqtSlot(str, result=str)
     def importLocalStoragePayload(self, payload_json: str) -> str:
         try:
-            self._require_authenticated()
+            self._require_authorized_role("Administrator")
             payload = json.loads(payload_json)
             summary = migration_service.import_localstorage_payload(payload)
             return json.dumps({"success": True, "data": summary})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -2809,9 +3180,9 @@ class BackendBridge(QObject):
     def traditional_saveProduct(self, product_data_json: str) -> str:
         try:
             session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
-            data = json.loads(product_data_json)
+            data = _parse_decimal_json(product_data_json)
             p = self._traditional_product_service.save_product(session.company_id, session.user_id, data)
-            return json.dumps({"success": True, "data": p})
+            return json.dumps({"success": True, "data": p}, default=str)
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -2894,9 +3265,9 @@ class BackendBridge(QObject):
     def traditional_saveCustomer(self, customer_data_json: str) -> str:
         try:
             session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
-            data = json.loads(customer_data_json)
+            data = _parse_decimal_json(customer_data_json)
             c = self._traditional_customer_service.save_customer(session.company_id, data)
-            return json.dumps({"success": True, "data": c})
+            return json.dumps({"success": True, "data": c}, default=str)
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)})
 
@@ -2952,16 +3323,101 @@ class BackendBridge(QObject):
     def traditional_saveSaleInvoice(self, invoice_data_json: str) -> str:
         try:
             session = self._require_traditional_role("Administrator", "Store Manager", "Cashier", "Manager")
-            data = json.loads(invoice_data_json)
+            data = _parse_decimal_json(invoice_data_json)
             inv = self._traditional_product_service.save_sale_invoice(
                 session.company_id,
                 session.user_id,
                 data,
                 branch_id=session.branch_id,
             )
-            return json.dumps({"success": True, "data": inv})
+            return json.dumps({"success": True, "data": inv}, default=str)
+        except CreditPolicyBreachError as ce:
+            logger.warning(f"Credit policy breach in traditional_saveSaleInvoice: {ce}")
+            return json.dumps({
+                "success": False,
+                "error": str(ce),
+                "credit_policy_breach": True,
+                "policy_result": ce.policy_result,
+            })
         except Exception as e:
             logger.error(f"Error in traditional_saveSaleInvoice: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 28b. Get Traditional Sale Invoice (with normalized relational line items)
+    @pyqtSlot(str, result=str)
+    def traditional_getSaleInvoice(self, invoice_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            inv = self._traditional_product_service.get_sale_invoice(
+                session.company_id,
+                invoice_id.strip(),
+                branch_id=session.branch_id,
+            )
+            if not inv:
+                return json.dumps({"success": False, "error": f"Sale invoice '{invoice_id}' not found."})
+            return json.dumps({"success": True, "data": inv}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getSaleInvoice: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 28c. List Traditional Sale Invoices (Sales Register)
+    @pyqtSlot(str, str, str, str, str, result=str)
+    def traditional_listSaleInvoices(
+        self,
+        search: str = "",
+        from_date: str = "",
+        to_date: str = "",
+        customer_id: str = "",
+        status: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.list_sale_invoices(
+                company_id=session.company_id,
+                branch_id=session.branch_id,
+                search=search.strip() if search else None,
+                from_date=from_date.strip() if from_date else None,
+                to_date=to_date.strip() if to_date else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                status=status.strip() if status else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_listSaleInvoices: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 28d. Printable HTML for Traditional Sale Invoice
+    @pyqtSlot(str, result=str)
+    def traditional_getSaleInvoicePrintHtml(self, invoice_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            inv = self._traditional_product_service.get_sale_invoice(
+                company_id=session.company_id,
+                invoice_id_or_number=(invoice_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not inv:
+                return json.dumps({"success": False, "error": "Sale invoice not found."})
+
+            c = self._traditional_company_service.get_company(session.company_id) or {}
+            company_info = {
+                "name": c.get("name") or c.get("legal_name") or "Anti-Matrix Billing",
+                "address": c.get("address") or "",
+                "gstin": c.get("gstin") or "",
+                "state": c.get("state") or "Tamilnadu",
+                "phone": c.get("phone") or "",
+                "email": c.get("email") or "",
+            }
+            html = printing_service.format_sales_invoice_html(inv, company_info)
+            return json.dumps({"success": True, "html": html, "voucher": inv, "company": company_info}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getSaleInvoicePrintHtml: {e}")
             return json.dumps({"success": False, "error": str(e)})
 
     # 29. Get Company Profile for Recovery (Public sanitized inspection)
@@ -3076,7 +3532,7 @@ class BackendBridge(QObject):
     def traditional_createCustomerReceipt(self, receipt_data_json: str) -> str:
         try:
             session = self._require_traditional_role("Administrator", "Store Manager", "Cashier", "Manager")
-            data = json.loads(receipt_data_json)
+            data = _parse_decimal_json(receipt_data_json)
             cust_acc_id = data.pop("customer_account_id", None) or data.pop("customer_id", None)
             data["company_id"] = session.company_id
             if not data.get("branch_id") and session.branch_id:
@@ -3203,7 +3659,7 @@ class BackendBridge(QObject):
     def traditional_createSupplierPayment(self, payment_data_json: str) -> str:
         try:
             session = self._require_traditional_role("Administrator", "Store Manager", "Cashier", "Manager")
-            data = json.loads(payment_data_json)
+            data = _parse_decimal_json(payment_data_json)
             supp_acc_id = data.pop("supplier_account_id", None) or data.pop("supplier_id", None)
             source_acc_id = data.pop("source_account_id", None) or data.pop("payment_account_id", None)
             data["company_id"] = session.company_id
@@ -3431,6 +3887,1574 @@ class BackendBridge(QObject):
         except Exception as e:
             logger.error(f"Error in traditional_reconcileCashAndBank: {e}")
             return json.dumps({"success": False, "error": str(e)})
+
+    # 53. AR Summary & Ageing Metrics
+    @pyqtSlot(str, str, int, result=str)
+    def traditional_getARSummary(self, as_of_date: str = "", branch_id: str = "", credit_days: int = 0) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.get_ar_summary(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=branch_id.strip() if branch_id else None,
+                credit_days=credit_days,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getARSummary: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 54. Customer-wise AR Ageing
+    @pyqtSlot(str, str, str, int, result=str)
+    def traditional_getCustomerWiseAR(self, as_of_date: str = "", branch_id: str = "", customer_id: str = "", credit_days: int = 0) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.get_customer_wise_ar(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=branch_id.strip() if branch_id else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                credit_days=credit_days,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerWiseAR: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 55. Invoice-wise AR Ageing
+    @pyqtSlot(str, str, str, int, bool, result=str)
+    def traditional_getInvoiceWiseAgeing(self, as_of_date: str = "", branch_id: str = "", customer_id: str = "", credit_days: int = 0, overdue_only: bool = False) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.get_invoice_wise_ageing(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=branch_id.strip() if branch_id else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                credit_days=credit_days,
+                overdue_only=overdue_only,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getInvoiceWiseAgeing: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 56. Overdue Receivables
+    @pyqtSlot(str, str, str, int, result=str)
+    def traditional_getOverdueReceivables(self, as_of_date: str = "", branch_id: str = "", customer_id: str = "", credit_days: int = 0) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.get_overdue_receivables(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=branch_id.strip() if branch_id else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                credit_days=credit_days,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getOverdueReceivables: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 57. Customer Statement
+    @pyqtSlot(str, str, str, result=str)
+    def traditional_getCustomerStatement(self, customer_id: str, start_date: str = "", end_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.get_customer_statement(
+                company_id=session.company_id,
+                customer_id=customer_id.strip(),
+                start_date=start_date.strip() if start_date else None,
+                end_date=end_date.strip() if end_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerStatement: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 58. Reconcile AR with GL
+    @pyqtSlot(str, result=str)
+    def traditional_reconcileARWithGL(self, as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_ageing_service.reconcile_ar_ageing_with_gl(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_reconcileARWithGL: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # ==========================================================================
+    # PHASE 2F.2C-4.6: AR RECONCILIATION, FINANCIAL CONTROLS & EXCEPTION DETECTION
+    # ==========================================================================
+
+    # 59. AR Control Summary
+    @pyqtSlot(str, str, str, str, result=str)
+    def traditional_getARControlSummary(
+        self,
+        as_of_date: str = "",
+        customer_id: str = "",
+        severity: str = "",
+        category: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_ar_control_summary(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                severity=severity.strip() if severity else None,
+                category=category.strip() if category else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getARControlSummary: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 60. Invoice Integrity Report
+    @pyqtSlot(str, str, result=str)
+    def traditional_getInvoiceIntegrityReport(self, customer_id: str = "", as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_invoice_integrity_report(
+                company_id=session.company_id,
+                customer_id=customer_id.strip() if customer_id else None,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getInvoiceIntegrityReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 61. Receipt Integrity Report
+    @pyqtSlot(str, str, result=str)
+    def traditional_getReceiptIntegrityReport(self, customer_id: str = "", as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_receipt_integrity_report(
+                company_id=session.company_id,
+                customer_id=customer_id.strip() if customer_id else None,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getReceiptIntegrityReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 62. Allocation Integrity Report
+    @pyqtSlot(str, str, result=str)
+    def traditional_getAllocationIntegrityReport(self, customer_id: str = "", as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_allocation_integrity_report(
+                company_id=session.company_id,
+                customer_id=customer_id.strip() if customer_id else None,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getAllocationIntegrityReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 63. AR to GL Control Report
+    @pyqtSlot(str, result=str)
+    def traditional_getARToGLControlReport(self, as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_ar_to_gl_control_report(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getARToGLControlReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 64. Full AR Diagnostics
+    @pyqtSlot(str, str, result=str)
+    def traditional_runFullARDiagnostics(self, customer_id: str = "", as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.run_full_ar_diagnostics(
+                company_id=session.company_id,
+                customer_id=customer_id.strip() if customer_id else None,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_runFullARDiagnostics: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 65. Exception Details
+    @pyqtSlot(str, str, str, str, result=str)
+    def traditional_getExceptionDetails(
+        self,
+        exception_id: str = "",
+        code: str = "",
+        category: str = "",
+        severity: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_ar_control_service.get_exception_details(
+                company_id=session.company_id,
+                exception_id=exception_id.strip() if exception_id else None,
+                code=code.strip() if code else None,
+                category=category.strip() if category else None,
+                severity=severity.strip() if severity else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getExceptionDetails: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # =========================================================================
+    # Phase 2F.2C-4.7: Customer Credit Management & Receivables Risk Controls
+    # =========================================================================
+
+    # 66. Get Customer Credit Profile
+    @pyqtSlot(str, result=str)
+    def traditional_getCustomerCreditProfile(self, customer_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            profile = self._traditional_customer_credit_service.get_customer_credit_profile(
+                company_id=session.company_id,
+                customer_account_id=customer_id.strip(),
+            )
+            return json.dumps({"success": True, "data": profile}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerCreditProfile: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 67. Set Customer Credit Profile
+    @pyqtSlot(str, str, result=str)
+    def traditional_setCustomerCreditProfile(self, customer_id: str, profile_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            data = _parse_decimal_json(profile_json)
+            profile = self._traditional_customer_credit_service.set_customer_credit_profile(
+                company_id=session.company_id,
+                customer_account_id=customer_id.strip(),
+                profile_data=data,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": profile}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_setCustomerCreditProfile: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 68. Get Customer Credit Exposure
+    @pyqtSlot(str, str, result=str)
+    def traditional_getCustomerCreditExposure(self, customer_id: str, as_of_date: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            exp = self._traditional_customer_credit_service.calculate_customer_credit_exposure(
+                company_id=session.company_id,
+                customer_account_id=customer_id.strip(),
+                as_of_date=as_of_date.strip() if as_of_date else None,
+            )
+            return json.dumps({"success": True, "data": exp}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerCreditExposure: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 69. Evaluate Sale Credit Policy
+    @pyqtSlot(str, str, bool, str, result=str)
+    def traditional_evaluateSaleCreditPolicy(
+        self,
+        customer_id: str,
+        proposed_amount: str,
+        is_credit_sale: bool = True,
+        override_reason: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            eval_res = self._traditional_customer_credit_service.evaluate_sale_credit_policy(
+                company_id=session.company_id,
+                customer_account_id=customer_id.strip(),
+                proposed_amount=proposed_amount.strip(),
+                is_credit_sale=is_credit_sale,
+                override_user_id=session.user_id if override_reason else None,
+                override_reason=override_reason.strip() if override_reason else None,
+            )
+            return json.dumps({"success": True, "data": eval_res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_evaluateSaleCreditPolicy: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 70. Get Company Credit Risk Summary
+    @pyqtSlot(result=str)
+    def traditional_getCreditRiskSummary(self) -> str:
+        try:
+            session = self._require_traditional_session()
+            summary = self._traditional_customer_credit_service.get_credit_risk_summary(
+                company_id=session.company_id,
+            )
+            return json.dumps({"success": True, "data": summary}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCreditRiskSummary: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # =========================================================================
+    # Phase 2F.2C-4.8: Collections Management & Receivables Follow-up (Slots 71–87)
+    # =========================================================================
+
+    def _resolve_collections_branch(self, session: Any, requested_branch: Optional[str] = None) -> Optional[str]:
+        """
+        Enforces branch isolation for Collections IPC slots (M-4).
+        - Administrator: May query across all branches (None) or request a specific branch.
+        - Non-Administrator with branch_id: Strictly bound to session.branch_id.
+          Rejects branch substitution attempts (requested_branch != session.branch_id).
+        - Non-Administrator without branch_id: Uses requested_branch if provided, else None.
+        """
+        role_lower = str(getattr(session, "role_name", "") or "").strip().lower()
+        session_branch = getattr(session, "branch_id", None)
+        req = requested_branch.strip() if requested_branch and str(requested_branch).strip() else None
+
+        if session_branch and role_lower != "administrator":
+            if req and req != session_branch:
+                raise ValueError(f"Access denied: cannot operate on branch '{req}'. Session is bound to branch '{session_branch}'.")
+            return session_branch
+        return req
+
+    # 71. Get Collections Worklist
+    @pyqtSlot(str, str, str, str, int, int, result=str)
+    def traditional_getCollectionsWorklist(
+        self,
+        filter_type: str = "ALL",
+        as_of_date: str = "",
+        branch_id: str = "",
+        assigned_user_id: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            worklist = self._traditional_collections_service.get_collections_worklist(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+                assigned_user_id=assigned_user_id.strip() if assigned_user_id else None,
+                filter_type=filter_type.strip().upper() if filter_type else "ALL",
+                limit=max(1, min(limit, 200)),
+                offset=max(0, offset),
+            )
+            return json.dumps({"success": True, "data": worklist}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCollectionsWorklist: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 72. Get Collections Summary (KPI Cards)
+    @pyqtSlot(str, str, result=str)
+    def traditional_getCollectionsSummary(
+        self,
+        as_of_date: str = "",
+        branch_id: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            summary = self._traditional_collections_service.get_collections_summary(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": summary}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCollectionsSummary: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 73. Record Collection Activity
+    @pyqtSlot(str, result=str)
+    def traditional_recordCollectionActivity(self, activity_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            data = _parse_decimal_json(activity_json) if isinstance(activity_json, str) else activity_json
+            if not isinstance(data, dict):
+                raise ValueError("activity_json must be a valid JSON object.")
+
+            cust_id = (data.get("customer_id") or data.get("customer_account_id") or "").strip()
+            if not cust_id:
+                raise ValueError("customer_id is required.")
+
+            effective_branch = self._resolve_collections_branch(session, data.get("branch_id"))
+
+            # Extract or build promise_payload if provided
+            promise_payload = data.get("promise_payload")
+            if not promise_payload and data.get("promise_amount") and data.get("promise_date"):
+                promise_payload = {
+                    "promised_amount": data.get("promise_amount"),
+                    "promise_date": data.get("promise_date"),
+                    "invoice_id": data.get("invoice_id"),
+                }
+
+            # Author identity is strictly derived from authenticated session
+            res = self._traditional_collections_service.record_collection_activity(
+                company_id=session.company_id,
+                customer_account_id=cust_id,
+                activity_type=data.get("activity_type", "CALL"),
+                contact_method=data.get("contact_method", "PHONE"),
+                outcome=data.get("outcome", "CALL_BACK"),
+                branch_id=effective_branch,
+                contact_person=data.get("contact_person"),
+                contact_phone=data.get("contact_phone"),
+                notes=data.get("notes"),
+                activity_date=data.get("activity_date"),
+                next_followup_date=data.get("next_followup_date"),
+                invoice_id=data.get("invoice_id"),
+                invoice_reference=data.get("invoice_reference"),
+                assigned_user_id=data.get("assigned_user_id") or session.user_id,
+                recorded_by_user_id=session.user_id,
+                promise_payload=promise_payload,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_recordCollectionActivity: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 74. Get Customer Activities
+    @pyqtSlot(str, int, int, result=str)
+    def traditional_getCustomerActivities(
+        self,
+        customer_id: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            if not customer_id or not customer_id.strip():
+                raise ValueError("customer_id is required.")
+            effective_branch = self._resolve_collections_branch(session)
+            acts = self._traditional_collections_service.get_customer_activities(
+                company_id=session.company_id,
+                customer_id=customer_id.strip(),
+                limit=max(1, min(limit, 200)),
+                offset=max(0, offset),
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": acts}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerActivities: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 75. Get Invoice Activities
+    @pyqtSlot(str, int, int, result=str)
+    def traditional_getInvoiceActivities(
+        self,
+        invoice_id: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            if not invoice_id or not invoice_id.strip():
+                raise ValueError("invoice_id is required.")
+            effective_branch = self._resolve_collections_branch(session)
+            acts = self._traditional_collections_service.get_invoice_activities(
+                company_id=session.company_id,
+                invoice_id=invoice_id.strip(),
+                limit=max(1, min(limit, 200)),
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": acts}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getInvoiceActivities: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 76. Create Promise to Pay
+    @pyqtSlot(str, result=str)
+    def traditional_createPromiseToPay(self, promise_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            data = _parse_decimal_json(promise_json) if isinstance(promise_json, str) else promise_json
+            if not isinstance(data, dict):
+                raise ValueError("promise_json must be a valid JSON object.")
+
+            cust_id = (data.get("customer_id") or data.get("customer_account_id") or "").strip()
+            if not cust_id:
+                raise ValueError("customer_id is required.")
+
+            effective_branch = self._resolve_collections_branch(session, data.get("branch_id"))
+
+            ptp = self._traditional_collections_service.create_promise_to_pay(
+                company_id=session.company_id,
+                customer_account_id=cust_id,
+                promised_amount=data.get("promised_amount"),
+                promise_date=data.get("promise_date"),
+                branch_id=effective_branch,
+                invoice_id=data.get("invoice_id"),
+                invoice_allocations=data.get("invoice_allocations"),
+                activity_id=data.get("activity_id"),
+                notes=data.get("notes"),
+                assigned_user_id=data.get("assigned_user_id") or session.user_id,
+                created_by_user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": ptp}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_createPromiseToPay: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 77. Get Promise Details
+    @pyqtSlot(str, result=str)
+    def traditional_getPromiseDetails(self, promise_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            if not promise_id or not promise_id.strip():
+                raise ValueError("promise_id is required.")
+            effective_branch = self._resolve_collections_branch(session)
+            ptp = self._traditional_collections_service.get_promise_details(
+                company_id=session.company_id,
+                promise_id=promise_id.strip(),
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": ptp}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getPromiseDetails: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 78. Get Customer Promises
+    @pyqtSlot(str, str, int, int, result=str)
+    def traditional_getCustomerPromises(
+        self,
+        customer_id: str,
+        status: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            if not customer_id or not customer_id.strip():
+                raise ValueError("customer_id is required.")
+            effective_branch = self._resolve_collections_branch(session)
+            promises = self._traditional_collections_service.get_customer_promises(
+                company_id=session.company_id,
+                customer_id=customer_id.strip(),
+                status=status.strip().upper() if status else None,
+                limit=max(1, min(limit, 200)),
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": promises}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getCustomerPromises: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 79. Reschedule Promise
+    @pyqtSlot(str, str, str, result=str)
+    def traditional_reschedulePromise(
+        self,
+        promise_id: str,
+        new_promise_date: str,
+        reason: str,
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            if not promise_id or not promise_id.strip():
+                raise ValueError("promise_id is required.")
+            if not new_promise_date or not new_promise_date.strip():
+                raise ValueError("new_promise_date is required.")
+            if not reason or not reason.strip():
+                raise ValueError("reason is required for rescheduling.")
+
+            effective_branch = self._resolve_collections_branch(session)
+            res = self._traditional_collections_service.reschedule_promise(
+                company_id=session.company_id,
+                promise_id=promise_id.strip(),
+                new_promise_date=new_promise_date.strip(),
+                reason=reason.strip(),
+                branch_id=effective_branch,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_reschedulePromise: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 80. Cancel Promise
+    @pyqtSlot(str, str, result=str)
+    def traditional_cancelPromise(
+        self,
+        promise_id: str,
+        reason: str,
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            if not promise_id or not promise_id.strip():
+                raise ValueError("promise_id is required.")
+            if not reason or not reason.strip():
+                raise ValueError("reason is required for cancellation.")
+
+            effective_branch = self._resolve_collections_branch(session)
+            res = self._traditional_collections_service.cancel_promise(
+                company_id=session.company_id,
+                promise_id=promise_id.strip(),
+                reason=reason.strip(),
+                branch_id=effective_branch,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_cancelPromise: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 81. Detect Broken Promises (Read-Only)
+    @pyqtSlot(str, str, result=str)
+    def traditional_detectBrokenPromises(
+        self,
+        as_of_date: str = "",
+        branch_id: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            broken = self._traditional_collections_service.detect_broken_promises(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+            )
+            return json.dumps({"success": True, "data": broken}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_detectBrokenPromises: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 82. Evaluate and Mark Broken Promises
+    @pyqtSlot(str, str, result=str)
+    def traditional_evaluateAndMarkBrokenPromises(
+        self,
+        as_of_date: str = "",
+        branch_id: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            res = self._traditional_collections_service.evaluate_and_mark_broken_promises(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_evaluateAndMarkBrokenPromises: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 83. Reconcile Promise with Receipt
+    @pyqtSlot(str, str, result=str)
+    def traditional_reconcilePromiseWithReceipt(
+        self,
+        promise_id: str,
+        receipt_id: str,
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            if not promise_id or not promise_id.strip():
+                raise ValueError("promise_id is required.")
+            if not receipt_id or not receipt_id.strip():
+                raise ValueError("receipt_id is required.")
+
+            effective_branch = self._resolve_collections_branch(session)
+            res = self._traditional_collections_service.reconcile_promise_with_receipt(
+                company_id=session.company_id,
+                promise_id=promise_id.strip(),
+                receipt_id=receipt_id.strip(),
+                branch_id=effective_branch,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_reconcilePromiseWithReceipt: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 84. Sync Promises on Receipt Lifecycle
+    @pyqtSlot(str, str, result=str)
+    def traditional_syncPromisesOnReceiptLifecycle(
+        self,
+        customer_id: str = "",
+        as_of_date: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            effective_branch = self._resolve_collections_branch(session)
+            res = self._traditional_collections_service.sync_promises_on_receipt_lifecycle(
+                company_id=session.company_id,
+                customer_id=customer_id.strip() if customer_id else None,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+                user_id=session.user_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_syncPromisesOnReceiptLifecycle: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 85. Get Follow-ups Due
+    @pyqtSlot(str, str, str, result=str)
+    def traditional_getFollowupsDue(
+        self,
+        as_of_date: str = "",
+        branch_id: str = "",
+        assigned_user_id: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            due = self._traditional_collections_service.get_followups_due(
+                company_id=session.company_id,
+                target_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+                assigned_user_id=assigned_user_id.strip() if assigned_user_id else None,
+            )
+            return json.dumps({"success": True, "data": due}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getFollowupsDue: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 86. Get Overdue Follow-ups
+    @pyqtSlot(str, str, str, result=str)
+    def traditional_getOverdueFollowups(
+        self,
+        as_of_date: str = "",
+        branch_id: str = "",
+        assigned_user_id: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            effective_branch = self._resolve_collections_branch(session, branch_id)
+            od = self._traditional_collections_service.get_overdue_followups(
+                company_id=session.company_id,
+                as_of_date=as_of_date.strip() if as_of_date else None,
+                branch_id=effective_branch,
+                assigned_user_id=assigned_user_id.strip() if assigned_user_id else None,
+            )
+            return json.dumps({"success": True, "data": od}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_getOverdueFollowups: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # 87. Reassign Collection Case
+    @pyqtSlot(str, str, str, result=str)
+    def traditional_reassignCollectionCase(
+        self,
+        customer_id: str,
+        new_assigned_user_id: str,
+        reason: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            if not customer_id or not customer_id.strip():
+                raise ValueError("customer_id is required.")
+            if not new_assigned_user_id or not new_assigned_user_id.strip():
+                raise ValueError("new_assigned_user_id is required.")
+
+            effective_branch = self._resolve_collections_branch(session)
+            res = self._traditional_collections_service.reassign_collection_case(
+                company_id=session.company_id,
+                customer_account_id=customer_id.strip(),
+                new_assigned_user_id=new_assigned_user_id.strip(),
+                branch_id=effective_branch,
+                reassigned_by_user_id=session.user_id,
+                notes=reason.strip() if reason else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except Exception as e:
+            logger.error(f"Error in traditional_reassignCollectionCase: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # --------------------------------------------------------------------------
+    # Traditional Billing Purchase MVP Slots
+    # --------------------------------------------------------------------------
+
+    @pyqtSlot(str, result=str)
+    def traditional_getNextPurchaseVoucherNumber(self, series: str = "Main") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.get_next_purchase_voucher_number(
+                company_id=session.company_id,
+                branch_id=session.branch_id,
+                series=series or "Main",
+            )
+            return json.dumps({"success": True, "data": res.get("voucher_number", "PUR-000001"), "metadata": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getNextPurchaseVoucherNumber: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_createPurchaseVoucher(self, purchase_data_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Cashier", "Manager")
+            data = _parse_decimal_json(purchase_data_json)
+            res = self._traditional_product_service.save_purchase_voucher(
+                company_id=session.company_id,
+                user_id=session.user_id,
+                purchase_data=data,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_createPurchaseVoucher: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, result=str)
+    def traditional_listPurchaseVouchers(
+        self,
+        search: str = "",
+        from_date: str = "",
+        to_date: str = "",
+        supplier_id: str = "",
+        status: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.list_purchase_vouchers(
+                company_id=session.company_id,
+                branch_id=session.branch_id,
+                search=search.strip() if search else None,
+                from_date=from_date.strip() if from_date else None,
+                to_date=to_date.strip() if to_date else None,
+                supplier_id=supplier_id.strip() if supplier_id else None,
+                status=status.strip() if status else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_listPurchaseVouchers: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_getPurchaseVoucherDetails(self, voucher_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.get_purchase_voucher_details(
+                company_id=session.company_id,
+                voucher_id=(voucher_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not res:
+                return json.dumps({"success": False, "error": f"Purchase voucher '{voucher_id}' not found."})
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchaseVoucherDetails: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getLatestPurchaseRate(self, item_id: str, supplier_id: str = "") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.get_latest_purchase_rate(
+                company_id=session.company_id,
+                item_id=(item_id or "").strip(),
+                supplier_id=supplier_id.strip() if supplier_id else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getLatestPurchaseRate: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_getPurchasePriceHistory(self, item_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_product_service.get_item_purchase_history(
+                company_id=session.company_id,
+                item_id=(item_id or "").strip(),
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchasePriceHistory: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_getPurchaseVoucherPrintHtml(self, voucher_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            vch = self._traditional_product_service.get_purchase_voucher_details(
+                company_id=session.company_id,
+                voucher_id=(voucher_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not vch:
+                return json.dumps({"success": False, "error": "Purchase voucher not found."})
+
+            c = self._traditional_company_service.get_company(session.company_id) or {}
+            company_info = {
+                "name": c.get("name") or c.get("legal_name") or "Anti-Matrix Billing",
+                "address": c.get("address") or "",
+                "gstin": c.get("gstin") or "",
+                "state": c.get("state") or "Tamilnadu",
+                "phone": c.get("phone") or "",
+                "email": c.get("email") or "",
+            }
+            html = printing_service.format_purchase_voucher_html(vch, company_info)
+            return json.dumps({"success": True, "html": html, "voucher": vch, "company": company_info}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchaseVoucherPrintHtml: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_saveSupplier(self, supplier_data_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            data = _parse_decimal_json(supplier_data_json)
+            if not isinstance(data, dict):
+                raise ValueError("Supplier payload must be a JSON object.")
+            raw_type = str(data.get("account_type") or data.get("accountType") or "").strip().capitalize()
+            if raw_type not in ("Creditor", "Both"):
+                data["account_type"] = "Creditor"
+            res = self._traditional_customer_service.save_customer(session.company_id, data)
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_saveSupplier: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # --------------------------------------------------------------------------
+    # Traditional Billing Separate Quotation Module Slots (Stage 2)
+    # --------------------------------------------------------------------------
+
+    @pyqtSlot(str, result=str)
+    def traditional_getNextQuotationNumber(self, series: str = "Main") -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_quotation_service.get_next_quotation_number(
+                company_id=session.company_id,
+                branch_id=session.branch_id,
+                series=series or "Main",
+            )
+            return json.dumps({"success": True, "data": res.get("quotation_number", "QTN-000001"), "metadata": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getNextQuotationNumber: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_saveQuotation(self, quotation_data_json: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager", "Cashier")
+            data = _parse_decimal_json(quotation_data_json)
+            edit_id = data.pop("edit_id", None) if isinstance(data, dict) else None
+            res = self._traditional_quotation_service.save_quotation(
+                company_id=session.company_id,
+                user_id=session.user_id,
+                quotation_data=data,
+                branch_id=session.branch_id,
+                quotation_id=edit_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_saveQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, result=str)
+    def traditional_listQuotations(
+        self,
+        search: str = "",
+        status: str = "",
+        customer_id: str = "",
+        from_date: str = "",
+        to_date: str = "",
+    ) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_quotation_service.list_quotations(
+                company_id=session.company_id,
+                branch_id=session.branch_id,
+                search=search.strip() if search else None,
+                status=status.strip() if status else None,
+                customer_id=customer_id.strip() if customer_id else None,
+                from_date=from_date.strip() if from_date else None,
+                to_date=to_date.strip() if to_date else None,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_listQuotations: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_getQuotation(self, quotation_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            res = self._traditional_quotation_service.get_quotation(
+                company_id=session.company_id,
+                quotation_id_or_number=(quotation_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not res:
+                return json.dumps({"success": False, "error": f"Quotation '{quotation_id}' not found."})
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_sendQuotation(self, quotation_id: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager", "Cashier")
+            res = self._traditional_quotation_service.send_quotation(
+                company_id=session.company_id,
+                quotation_id=(quotation_id or "").strip(),
+                user_id=session.user_id,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_sendQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_acceptQuotation(self, quotation_id: str, accepted_by: str = "") -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            res = self._traditional_quotation_service.accept_quotation(
+                company_id=session.company_id,
+                quotation_id=(quotation_id or "").strip(),
+                accepted_by=accepted_by.strip() if accepted_by else None,
+                user_id=session.user_id,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_acceptQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_rejectQuotation(self, quotation_id: str, reason: str = "") -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            res = self._traditional_quotation_service.reject_quotation(
+                company_id=session.company_id,
+                quotation_id=(quotation_id or "").strip(),
+                reason=reason or "",
+                user_id=session.user_id,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_rejectQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_expireQuotation(self, quotation_id: str) -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager")
+            res = self._traditional_quotation_service.expire_quotation(
+                company_id=session.company_id,
+                quotation_id=(quotation_id or "").strip(),
+                user_id=session.user_id,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_expireQuotation: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_convertQuotationToSaleInvoice(self, quotation_id: str, options_json: str = "{}") -> str:
+        try:
+            session = self._require_traditional_role("Administrator", "Store Manager", "Manager", "Cashier")
+            opts = _parse_decimal_json(options_json) if options_json and options_json.strip() else {}
+            res = self._traditional_quotation_service.convert_quotation_to_sale_invoice(
+                company_id=session.company_id,
+                quotation_id=(quotation_id or "").strip(),
+                user_id=session.user_id,
+                conversion_options=opts,
+                branch_id=session.branch_id,
+            )
+            return json.dumps({"success": True, "data": res}, default=str)
+        except CreditPolicyBreachError as ce:
+            return json.dumps({
+                "success": False,
+                "error": str(ce),
+                "credit_policy_breach": True,
+                "policy_result": ce.policy_result,
+            })
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_convertQuotationToSaleInvoice: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_getQuotationPrintHtml(self, quotation_id: str) -> str:
+        try:
+            session = self._require_traditional_session()
+            q = self._traditional_quotation_service.get_quotation(
+                company_id=session.company_id,
+                quotation_id_or_number=(quotation_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not q:
+                return json.dumps({"success": False, "error": "Quotation not found."})
+
+            c = self._traditional_company_service.get_company(session.company_id) or {}
+            company_info = {
+                "name": c.get("name") or c.get("legal_name") or "Anti-Matrix Billing",
+                "address": c.get("address") or "",
+                "gstin": c.get("gstin") or "",
+                "state": c.get("state") or "Tamilnadu",
+                "phone": c.get("phone") or "",
+                "email": c.get("email") or "",
+            }
+            html = printing_service.format_quotation_html(q, company_info)
+            return json.dumps({"success": True, "html": html, "quotation": q, "company": company_info}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getQuotationPrintHtml: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, int, str, result=str)
+    def traditional_printQuotationPdf(
+        self,
+        quotation_id: str,
+        paper_format: str = "A4",
+        copies: int = 1,
+        printer_name: str = "",
+    ) -> str:
+        """Generates a Quotation/Estimate PDF directly into Downloads from Traditional Quotation data."""
+        try:
+            session = self._require_traditional_session()
+            q = self._traditional_quotation_service.get_quotation(
+                company_id=session.company_id,
+                quotation_id_or_number=(quotation_id or "").strip(),
+                branch_id=session.branch_id,
+            )
+            if not q:
+                return json.dumps({"success": False, "error": "Quotation not found."})
+
+            c = self._traditional_company_service.get_company(session.company_id) or {}
+            company_info = {
+                "name": c.get("name") or c.get("legal_name") or "Anti-Matrix Billing",
+                "address": c.get("address") or "",
+                "gstin": c.get("gstin") or "",
+                "state": c.get("state") or "Tamilnadu",
+                "phone": c.get("phone") or "",
+                "email": c.get("email") or "",
+            }
+
+            downloads_dir = None
+            if QStandardPaths:
+                try:
+                    dl_str = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+                    if dl_str:
+                        downloads_dir = Path(dl_str)
+                except Exception as e:
+                    logger.warning(f"Error querying QStandardPaths.DownloadLocation: {e}")
+
+            if not downloads_dir:
+                downloads_dir = Path.home() / "Downloads"
+            downloads_dir.mkdir(parents=True, exist_ok=True)
+
+            q_no_raw = str(q.get("quotation_number") or "QTN-000001").strip()
+            clean_q_no = "".join(ch for ch in q_no_raw if ch.isalnum() or ch in "-_") or "QTN-000001"
+            base_filename = f"Quotation_{clean_q_no}"
+            out_file = downloads_dir / f"{base_filename}.pdf"
+            if out_file.exists():
+                idx = 1
+                while out_file.exists():
+                    out_file = downloads_dir / f"{base_filename}_{idx}.pdf"
+                    idx += 1
+
+            printing_service.generate_pdf_quotation(
+                q,
+                out_file,
+                company_info=company_info,
+                paper_format=paper_format or "A4",
+            )
+            if not out_file.exists() or out_file.stat().st_size == 0:
+                return json.dumps({"success": False, "error": f"Generated quotation PDF missing or empty: {out_file}"})
+
+            opened = False
+            if os.getenv("QT_QPA_PLATFORM", "").lower() != "offscreen":
+                abs_pdf_path = str(out_file.resolve())
+                if QDesktopServices and QUrl:
+                    try:
+                        opened = bool(QDesktopServices.openUrl(QUrl.fromLocalFile(abs_pdf_path)))
+                    except Exception as e:
+                        logger.warning(f"QDesktopServices failed to open Quotation PDF: {e}")
+                if not opened and hasattr(os, "startfile"):
+                    try:
+                        os.startfile(abs_pdf_path)
+                        opened = True
+                    except Exception as e:
+                        logger.warning(f"os.startfile failed for Quotation PDF: {e}")
+
+            html = printing_service.format_quotation_html(q, company_info)
+            return json.dumps({
+                "success": True,
+                "message": f"Quotation PDF saved to Downloads: {out_file.name}",
+                "filename": out_file.name,
+                "filepath": str(out_file),
+                "downloads_dir": str(downloads_dir),
+                "opened": opened,
+                "html": html,
+            }, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_printQuotationPdf: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # =========================================================================
+    # DATA IMPORT & MIGRATION CENTRE (RBAC & Company-Isolated IPC Slots)
+    # =========================================================================
+
+    def _require_migration_access(self, batch_id: Optional[str] = None) -> Dict[str, Any]:
+        session = self._require_authorized_role("Administrator", "Store Manager", "Manager")
+        if batch_id:
+            b = self._data_import_engine.get_batch_state(batch_id)
+            self._require_authorized_company(b.get("destination_company_id"))
+        return session
+
+    @pyqtSlot(result=str)
+    def migration_getOverview(self) -> str:
+        try:
+            session = self._require_migration_access()
+            data = self._data_import_engine.get_overview()
+            sess_cid = str(session.get("company_id") or "").strip().lower()
+            data["previous_migrations"] = [
+                b for b in data.get("previous_migrations", [])
+                if str(b.get("destination_company_id") or "").strip().lower() == sess_cid
+            ]
+            if data.get("active_batch") and str(data["active_batch"].get("destination_company_id") or "").strip().lower() != sess_cid:
+                data["active_batch"] = data["previous_migrations"][0] if data["previous_migrations"] else None
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_getOverview: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_createSession(self, config_json: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cfg = json.loads(config_json) if config_json else {}
+            if cfg.get("destination_company_id"):
+                self._require_authorized_company(cfg["destination_company_id"])
+            data = self._data_import_engine.create_session(cfg)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_createSession: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_getBatchState(self, batch_id: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            data = self._data_import_engine.get_batch_state(batch_id)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_getBatchState: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, str, result=str)
+    def migration_uploadAndAnalyzeFile(
+        self, batch_id: str, filename: str, category: str, sheet_name: str, file_b64: str
+    ) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            max_b64_len = ((25 * 1024 * 1024 + 2) // 3) * 4 + 64
+            if len(file_b64 or "") > max_b64_len:
+                raise ValueError("Encoded upload payload exceeds maximum 25 MB limit before decoding.")
+            raw_bytes = base64.b64decode(file_b64 or "", validate=True)
+            data = self._data_import_engine.upload_and_analyze_file(
+                batch_id=batch_id,
+                filename=filename,
+                file_bytes=raw_bytes,
+                category=category,
+                sheet_name=sheet_name or None,
+            )
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_uploadAndAnalyzeFile: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, result=str)
+    def migration_updateFieldMapping(self, batch_id: str, file_id: str, mapping_json: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            cfg = json.loads(mapping_json) if mapping_json else {}
+            data = self._data_import_engine.update_field_mapping(batch_id, file_id, cfg)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_updateFieldMapping: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, str, str, result=str)
+    def migration_saveMappingTemplate(self, name: str, source_software: str, category: str, mapping_json: str) -> str:
+        try:
+            self._require_migration_access()
+            mapping = json.loads(mapping_json) if mapping_json else {}
+            data = self._data_import_engine.save_mapping_template(name, source_software, category, mapping)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_saveMappingTemplate: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_listMappingTemplates(self, category: str = "") -> str:
+        try:
+            self._require_migration_access()
+            data = self._data_import_engine.list_mapping_templates(category or None)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_listMappingTemplates: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_validateAndPreview(self, batch_id: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            data = self._data_import_engine.validate_and_preview(batch_id)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_validateAndPreview: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_runDryRun(self, batch_id: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            data = self._data_import_engine.run_dry_run(batch_id)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_runDryRun: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, bool, result=str)
+    def migration_executeImport(self, batch_id: str, owner_confirmed: bool) -> str:
+        try:
+            session = self._require_migration_access(batch_id)
+            uid = str(session.get("user_id") or session.get("username") or "MIGRATION_ADMIN")
+            data = self._data_import_engine.execute_import(
+                batch_id=batch_id, owner_confirmed=bool(owner_confirmed), user_id=uid
+            )
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_executeImport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_getReconciliationReport(self, batch_id: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            b = self._data_import_engine.get_batch_state(batch_id)
+            return json.dumps({"success": True, "data": b.get("reconciliation_report") or {}})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_getReconciliationReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def migration_exportErrorReport(self, batch_id: str) -> str:
+        try:
+            self._require_migration_access(batch_id)
+            data = self._data_import_engine.export_error_report(batch_id)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_exportErrorReport: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(int, result=str)
+    def migration_cleanupTempArtifacts(self, max_age_days: int = 30) -> str:
+        try:
+            self._require_migration_access()
+            data = self._data_import_engine.cleanup_expired_staging(max_age_days=max_age_days)
+            return json.dumps({"success": True, "data": data})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in migration_cleanupTempArtifacts: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    # =========================================================================
+    # TRADITIONAL SALES RETURN IPC SLOTS (DEF-08 Isolation)
+    # =========================================================================
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getSaleInvoiceForReturn(self, company_id: str, invoice_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.get_sale_invoice_for_return(cid, invoice_id)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getSaleInvoiceForReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_createSalesReturn(self, company_id: str, payload_json: str) -> str:
+        try:
+            session = self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            payload = _parse_decimal_json(payload_json or "{}")
+            uid = str(session.get("user_id") or session.get("username") or "")
+            branch_id = payload.get("branch_id") or session.get("branch_id")
+            data = self._traditional_product_service.create_sales_return(
+                cid, uid, payload, branch_id=branch_id
+            )
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_createSalesReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getSalesReturn(self, company_id: str, return_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.get_sales_return(cid, return_id)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getSalesReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_listSalesReturns(self, company_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.list_sales_returns(cid)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_listSalesReturns: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getPurchaseVoucherForReturn(self, company_id: str, voucher_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.get_purchase_voucher_for_return(cid, voucher_id)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchaseVoucherForReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_createPurchaseReturn(self, company_id: str, payload_json: str) -> str:
+        try:
+            session = self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            payload = _parse_decimal_json(payload_json or "{}")
+            uid = str(session.get("user_id") or session.get("username") or "")
+            branch_id = payload.get("branch_id") or session.get("branch_id")
+            data = self._traditional_product_service.create_purchase_return(
+                cid, uid, payload, branch_id=branch_id
+            )
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_createPurchaseReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getPurchaseReturn(self, company_id: str, return_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.get_purchase_return(cid, return_id)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchaseReturn: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, result=str)
+    def traditional_listPurchaseReturns(self, company_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            data = self._traditional_product_service.list_purchase_returns(cid)
+            return json.dumps({"success": True, "data": data}, default=str)
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_listPurchaseReturns: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+    @pyqtSlot(str, str, result=str)
+    def traditional_getPurchaseReturnPrintHtml(self, company_id: str, return_id: str) -> str:
+        try:
+            self._require_authorized_role("Administrator", "Store Manager", "Manager")
+            cid = self._require_authorized_company(company_id)
+            from services.voucher_print_service import VoucherPrintService
+            vps = VoucherPrintService(db_manager=self._traditional_product_service.db)
+            res = vps.preview_voucher(cid, "purchase_return", return_id, paper_format="a4", billing_mode="traditional")
+            return json.dumps({"success": True, "html": res.get("html", ""), "data": res})
+        except PermissionError as pe:
+            return json.dumps({"success": False, "authenticated": False, "error": str(pe)})
+        except Exception as e:
+            logger.error(f"Error in traditional_getPurchaseReturnPrintHtml: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
+
+
+
 
 
 

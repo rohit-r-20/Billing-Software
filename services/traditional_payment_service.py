@@ -16,7 +16,7 @@ import uuid
 import json
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, List, Optional, Union
-from sqlalchemy import select, and_, or_, func
+from sqlalchemy import select, and_, or_, func, inspect
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -29,7 +29,12 @@ from db.traditional_models import (
     ReceiptAllocation,
     SupplierPayment,
     PaymentAllocation,
+    PurchaseVoucher,
+    PurchaseReturn,
     SaleInvoice,
+    SaleReturn,
+    CreditNoteAllocation,
+    CustomerRefund,
     Account,
     AccountGroup,
     AccountGroupMapping,
@@ -50,8 +55,27 @@ from services.traditional_accounting_service import (
     AccountNotFoundError,
     DuplicateJournalError,
     round_money,
+    is_debtor_account_type,
+    is_creditor_account_type,
+    debtor_account_filter,
+    creditor_account_filter,
 )
 from core.logging_config import logger
+
+
+def _normalize_date(d_str: Optional[str]) -> Optional[str]:
+    """Converts DD-MM-YYYY or ISO date string to YYYY-MM-DD for reliable chronological comparison."""
+    if not d_str:
+        return None
+    s = str(d_str).strip()
+    if len(s) == 10 and s[2] == "-" and s[5] == "-":
+        parts = s.split("-")
+        return f"{parts[2]}-{parts[1]}-{parts[0]}"
+    return s
+
+
+COMMITTED_RETURN_STATUSES = ("POSTED",)
+IMMEDIATE_PAYMENT_METHODS = frozenset({"CASH", "BANK", "UPI", "CARD", "NEFT", "RTGS", "CHEQUE"})
 
 
 # ==============================================================================
@@ -110,6 +134,31 @@ class DuplicateReceiptError(TraditionalPaymentError):
 
 class DuplicateReversalError(TraditionalPaymentError):
     """Raised when attempting to reverse an already reversed customer receipt."""
+    pass
+
+
+class InsufficientCreditError(TraditionalPaymentError):
+    """Raised when credit allocation or refund exceeds available return credit."""
+    pass
+
+
+class InvoiceNotEligibleError(TraditionalPaymentError):
+    """Raised when an invoice cannot receive credit (e.g. cancelled, draft, or non-matching customer)."""
+    pass
+
+
+class CustomerMismatchError(TraditionalPaymentError):
+    """Raised when attempting credit allocation or refund across mismatched customers."""
+    pass
+
+
+class CustomerRefundNotFoundError(TraditionalPaymentError):
+    """Raised when a customer refund voucher is not found."""
+    pass
+
+
+class CreditAllocationNotFoundError(TraditionalPaymentError):
+    """Raised when a credit note allocation record is not found."""
     pass
 
 
@@ -222,7 +271,7 @@ class TraditionalPaymentService:
             raise InvalidCustomerAccountError(f"Customer account '{acc.name}' ({acc.code}) is inactive.")
 
         acc_type = (acc.account_type or "").strip()
-        if acc_type not in ("Debtor", "Both"):
+        if not is_debtor_account_type(acc.account_type):
             raise InvalidCustomerAccountError(
                 f"Account '{acc.name}' ({acc.code}) is of type '{acc_type}'. Only 'Debtor' or 'Both' accounts can receive customer receipts."
             )
@@ -329,16 +378,106 @@ class TraditionalPaymentService:
             return _execute(sess)
 
     # --------------------------------------------------------------------------
-    # 1. Authoritative Dynamic Outstanding Calculation
+    # 1. Authoritative Dynamic Outstanding & Payment Status Calculation
     # --------------------------------------------------------------------------
 
+    @staticmethod
+    def _is_immediate_paid_invoice(invoice: SaleInvoice) -> bool:
+        """Returns True when an invoice was settled immediately at billing time via Cash/Bank rather than Credit AR."""
+        doc_status = str(invoice.status or "").strip().upper()
+        pm_upper = str(invoice.payment_method or invoice.payment_mode or "").strip().upper()
+        return doc_status == "PAID" and pm_upper in IMMEDIATE_PAYMENT_METHODS
+
+    def derive_invoice_payment_status(
+        self,
+        invoice: SaleInvoice,
+        total_allocated: Decimal,
+        total_discount: Decimal,
+        outstanding: Decimal,
+        total_returned: Decimal = Decimal("0.00"),
+        total_credit_allocated: Decimal = Decimal("0.00"),
+    ) -> str:
+        """
+        Derives authoritative payment status based on invoice document state,
+        grand total, valid allocation amounts, committed sales returns, and credit note allocations.
+        """
+        doc_status = str(invoice.status or "").strip().upper()
+        if doc_status in ("CANCELLED", "VOID", "REVERSED", "DRAFT"):
+            return doc_status
+
+        if self._is_immediate_paid_invoice(invoice):
+            return "PAID"
+
+        grand_total = Decimal(str(invoice.grand_total or "0.00"))
+        # Financial precision settlement threshold
+        if grand_total > Decimal("0.00") and (total_allocated + total_discount + total_returned + total_credit_allocated) >= grand_total:
+            return "PAID"
+        elif outstanding <= Decimal("0.00"):
+            return "PAID"
+        elif (total_allocated + total_discount + total_credit_allocated) > Decimal("0.00") and outstanding > Decimal("0.00"):
+            return "PARTIALLY PAID"
+        else:
+            return "UNPAID"
+
+    def synchronize_invoice_payment_status(
+        self,
+        company_id: str,
+        invoice_id: str,
+        session: Session,
+    ) -> str:
+        """
+        Calculates authoritative dynamic outstanding and synchronizes SaleInvoice.status
+        within the caller's transaction session without independent commit.
+        Preserves CANCELLED, VOID, and REVERSED document lifecycles.
+        """
+        invoice = session.scalar(
+            select(SaleInvoice).where(
+                and_(SaleInvoice.company_id == company_id, SaleInvoice.id == invoice_id)
+            )
+        )
+        if not invoice:
+            raise ValueError(f"Sale invoice '{invoice_id}' not found for company '{company_id}'.")
+
+        doc_status = str(invoice.status or "").strip().upper()
+        if doc_status in ("CANCELLED", "VOID", "REVERSED", "DRAFT"):
+            return doc_status
+
+        out_data = self.get_customer_invoice_outstanding(company_id, invoice_id, session=session)
+        total_allocated = Decimal(str(out_data["total_allocated"]))
+        total_discount = Decimal(str(out_data["total_discount"]))
+        total_returned = Decimal(str(out_data.get("total_returned") or "0.00"))
+        total_credit_allocated = Decimal(str(out_data.get("total_credit_allocated") or "0.00"))
+        outstanding = Decimal(str(out_data["outstanding_amount"]))
+
+        new_status = self.derive_invoice_payment_status(
+            invoice=invoice,
+            total_allocated=total_allocated,
+            total_discount=total_discount,
+            outstanding=outstanding,
+            total_returned=total_returned,
+            total_credit_allocated=total_credit_allocated,
+        )
+
+        if invoice.status != new_status:
+            invoice.status = new_status
+            session.flush()
+
+        return new_status
+
     def get_customer_invoice_outstanding(
-        self, company_id: str, invoice_id: str, session: Optional[Session] = None
+        self,
+        company_id: str,
+        invoice_id: str,
+        as_of_date: Optional[str] = None,
+        session: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
         Calculates individual sales invoice outstanding balance dynamically:
-        Outstanding = Invoice Grand Total - Valid Posted Allocations - Valid Discounts
+        Outstanding = max(0.00, Invoice Grand Total - Valid Allocations - Valid Discounts - Committed Returns - Credit Allocations)
         Excludes allocations belonging to REVERSED or CANCELLED receipts.
+        Excludes returns not in COMMITTED_RETURN_STATUSES (e.g. CANCELLED, DRAFT).
+        Excludes credit allocations not in 'POSTED' status.
+        If as_of_date is provided, only considers allocations/returns on or before as_of_date.
         """
         if not company_id or not invoice_id:
             raise ValueError("company_id and invoice_id are required.")
@@ -352,26 +491,127 @@ class TraditionalPaymentService:
             if not invoice:
                 raise ValueError(f"Sale invoice '{invoice_id}' not found for company '{company_id}'.")
 
-            # Sum allocations where parent CustomerReceipt is POSTED
+            norm_as_of = _normalize_date(as_of_date) if as_of_date else None
+            # If historical as-of date is strictly before invoice date, invoice was not issued yet
+            if norm_as_of and _normalize_date(invoice.vch_date) and _normalize_date(invoice.vch_date) > norm_as_of:
+                return {
+                    "invoice_id": invoice.id,
+                    "voucher_number": invoice.voucher_number,
+                    "vch_date": invoice.vch_date,
+                    "customer_account_id": invoice.account_id,
+                    "party_name": invoice.party_name,
+                    "grand_total": str(invoice.grand_total),
+                    "total_allocated": "0.00",
+                    "total_discount": "0.00",
+                    "total_returned": "0.00",
+                    "total_credit_allocated": "0.00",
+                    "outstanding_amount": "0.00",
+                    "is_settled": True,
+                    "payment_status": "NOT_YET_ISSUED",
+                    "status": invoice.status,
+                    "as_of_date": as_of_date,
+                }
+
+            # Query allocations joined with CustomerReceipt
             alloc_query = (
-                select(
-                    func.coalesce(func.sum(ReceiptAllocation.allocated_amount), Decimal("0.00")),
-                    func.coalesce(func.sum(ReceiptAllocation.discount_amount), Decimal("0.00")),
-                )
+                select(ReceiptAllocation, CustomerReceipt)
                 .join(CustomerReceipt, CustomerReceipt.id == ReceiptAllocation.receipt_id)
                 .where(
                     and_(
                         ReceiptAllocation.invoice_id == invoice_id,
                         CustomerReceipt.company_id == company_id,
-                        CustomerReceipt.status == "POSTED",
                     )
                 )
             )
-            res = sess.execute(alloc_query).first()
-            total_allocated = Decimal(str(res[0])) if res else Decimal("0.00")
-            total_discount = Decimal(str(res[1])) if res else Decimal("0.00")
+            alloc_rows = sess.execute(alloc_query).all()
+            total_allocated = Decimal("0.00")
+            total_discount = Decimal("0.00")
+
+            for alloc, rcpt in alloc_rows:
+                rcpt_norm = _normalize_date(rcpt.receipt_date)
+                if norm_as_of and rcpt_norm and rcpt_norm > norm_as_of:
+                    # Payment occurred after historical cutoff
+                    continue
+
+                if rcpt.status == "POSTED":
+                    total_allocated += Decimal(str(alloc.allocated_amount or "0.00"))
+                    total_discount += Decimal(str(alloc.discount_amount or "0.00"))
+                elif rcpt.status == "REVERSED":
+                    # If reversed after cutoff, as of cutoff the receipt was still active
+                    rev_date_norm = None
+                    if rcpt.journal_id:
+                        rev_j = sess.scalar(select(JournalEntry).where(JournalEntry.reversal_of_id == rcpt.journal_id))
+                        if rev_j and rev_j.voucher_date:
+                            rev_date_norm = _normalize_date(rev_j.voucher_date)
+                        if not rev_date_norm:
+                            orig_j = sess.scalar(select(JournalEntry).where(JournalEntry.id == rcpt.journal_id))
+                            if orig_j and orig_j.reversed_by_id:
+                                rev_j2 = sess.scalar(select(JournalEntry).where(JournalEntry.id == orig_j.reversed_by_id))
+                                if rev_j2 and rev_j2.voucher_date:
+                                    rev_date_norm = _normalize_date(rev_j2.voucher_date)
+
+                    if not rev_date_norm and rcpt.updated_at:
+                        rev_date_norm = rcpt.updated_at.strftime("%Y-%m-%d")
+
+                    if norm_as_of and rev_date_norm and rev_date_norm > norm_as_of:
+                        total_allocated += Decimal(str(alloc.allocated_amount or "0.00"))
+                        total_discount += Decimal(str(alloc.discount_amount or "0.00"))
+
+            # Query committed sales returns on this invoice
+            ret_query = (
+                select(SaleReturn).where(
+                    and_(
+                        SaleReturn.company_id == company_id,
+                        SaleReturn.original_invoice_id == invoice_id,
+                        SaleReturn.status.in_(COMMITTED_RETURN_STATUSES),
+                    )
+                )
+            )
+            ret_rows = sess.scalars(ret_query).all()
+            total_returned = Decimal("0.00")
+            for sr in ret_rows:
+                sr_norm = _normalize_date(sr.return_date)
+                if norm_as_of and sr_norm and sr_norm > norm_as_of:
+                    continue
+                total_returned += Decimal(str(sr.grand_total or "0.00"))
+
+            # Query credit note allocations applied to this invoice
+            credit_alloc_query = (
+                select(CreditNoteAllocation)
+                .where(
+                    and_(
+                        CreditNoteAllocation.company_id == company_id,
+                        CreditNoteAllocation.invoice_id == invoice_id,
+                        CreditNoteAllocation.status == "POSTED",
+                    )
+                )
+            )
+            credit_alloc_rows = sess.scalars(credit_alloc_query).all()
+            total_credit_allocated = Decimal("0.00")
+            for ca in credit_alloc_rows:
+                ca_norm = _normalize_date(ca.allocation_date)
+                if norm_as_of and ca_norm and ca_norm > norm_as_of:
+                    continue
+                total_credit_allocated += Decimal(str(ca.allocated_amount or "0.00"))
+
             grand_total = Decimal(str(invoice.grand_total))
-            outstanding = max(Decimal("0.00"), grand_total - total_allocated - total_discount)
+            if self._is_immediate_paid_invoice(invoice):
+                # Immediate CASH/BANK sales are settled at billing time via Cash/Bank GL rather than Customer AR.
+                outstanding = Decimal("0.00")
+            else:
+                outstanding = max(
+                    Decimal("0.00"),
+                    grand_total - total_allocated - total_discount - total_returned - total_credit_allocated,
+                )
+
+            pay_status = self.derive_invoice_payment_status(
+                invoice=invoice,
+                total_allocated=total_allocated,
+                total_discount=total_discount,
+                outstanding=outstanding,
+                total_returned=total_returned,
+                total_credit_allocated=total_credit_allocated,
+            )
 
             return {
                 "invoice_id": invoice.id,
@@ -382,9 +622,13 @@ class TraditionalPaymentService:
                 "grand_total": str(grand_total),
                 "total_allocated": str(total_allocated),
                 "total_discount": str(total_discount),
+                "total_returned": str(total_returned),
+                "total_credit_allocated": str(total_credit_allocated),
                 "outstanding_amount": str(outstanding),
                 "is_settled": outstanding == Decimal("0.00"),
+                "payment_status": pay_status,
                 "status": invoice.status,
+                "as_of_date": as_of_date,
             }
 
         if session is not None:
@@ -437,7 +681,7 @@ class TraditionalPaymentService:
             total_invoice_outstanding = Decimal("0.00")
 
             for inv in invoices:
-                out = self.get_customer_invoice_outstanding(company_id, inv.id, session=sess)
+                out = self.get_customer_invoice_outstanding(company_id, inv.id, as_of_date=as_of_date, session=sess)
                 inv_out = Decimal(out["outstanding_amount"])
                 if inv_out > Decimal("0.00"):
                     total_invoice_outstanding += inv_out
@@ -457,6 +701,25 @@ class TraditionalPaymentService:
 
             total_advances = sum((Decimal(str(r.unallocated_amount)) for r in advances_res), Decimal("0.00"))
 
+            # 4. Committed sales returns for customer
+            norm_as_of = _normalize_date(as_of_date) if as_of_date else None
+            ret_q = (
+                select(SaleReturn).where(
+                    and_(
+                        SaleReturn.company_id == company_id,
+                        SaleReturn.account_id == customer_account_id,
+                        SaleReturn.status.in_(COMMITTED_RETURN_STATUSES),
+                    )
+                )
+            )
+            ret_list = sess.scalars(ret_q).all()
+            total_returns = Decimal("0.00")
+            for sr in ret_list:
+                sr_norm = _normalize_date(sr.return_date)
+                if norm_as_of and sr_norm and sr_norm > norm_as_of:
+                    continue
+                total_returns += Decimal(str(sr.grand_total or "0.00"))
+
             return {
                 "customer_account_id": customer.id,
                 "customer_code": customer.code,
@@ -465,6 +728,7 @@ class TraditionalPaymentService:
                 "balance_type": gl_type,
                 "total_unpaid_invoices_amount": str(total_invoice_outstanding),
                 "total_unallocated_advances": str(total_advances),
+                "total_returns_amount": str(total_returns),
                 "unpaid_invoices_count": len(unpaid_invoices),
                 "unpaid_invoices": unpaid_invoices,
             }
@@ -678,6 +942,10 @@ class TraditionalPaymentService:
                 sess.add(alloc_record)
             sess.flush()
 
+            # Synchronize payment status for all allocated invoices
+            for p_alloc in processed_allocations:
+                self.synchronize_invoice_payment_status(company_id, p_alloc["invoice_id"], session=sess)
+
             # 10. Atomic Double-Entry Accounting Journal Creation
             journal_res = self.accounting_service.record_customer_receipt(
                 company_id=company_id,
@@ -887,11 +1155,16 @@ class TraditionalPaymentService:
 
             total_new_allocated = Decimal("0.00")
             new_records: List[ReceiptAllocation] = []
+            seen_invoices = set()
 
             for idx, alloc in enumerate(allocations, start=1):
-                inv_id = str(alloc.get("invoice_id") or "").strip()
+                inv_id = str(alloc.get("invoice_id") or alloc.get("sale_invoice_id") or "").strip()
                 if not inv_id:
                     raise ValueError(f"Allocation line {idx} is missing invoice_id.")
+
+                if inv_id in seen_invoices:
+                    raise ValueError(f"Duplicate allocation line for invoice '{inv_id}' in the same allocation request.")
+                seen_invoices.add(inv_id)
 
                 inv_query = select(SaleInvoice).where(
                     and_(SaleInvoice.company_id == company_id, SaleInvoice.id == inv_id)
@@ -915,6 +1188,8 @@ class TraditionalPaymentService:
 
                 if alloc_amt <= Decimal("0.00"):
                     raise ValueError(f"Allocation amount must be strictly positive.")
+                if disc_amt < Decimal("0.00"):
+                    raise ValueError(f"Discount amount for invoice '{inv.voucher_number}' cannot be negative.")
 
                 # Dynamic outstanding check
                 inv_out_data = self.get_customer_invoice_outstanding(company_id, inv_id, session=sess)
@@ -963,6 +1238,12 @@ class TraditionalPaymentService:
             receipt.unallocated_amount -= total_new_allocated
             receipt.updated_at = utc_now()
             sess.flush()
+
+            # Synchronize payment status for all allocated invoices
+            for alloc in allocations:
+                inv_id = str(alloc.get("sale_invoice_id") or alloc.get("invoice_id") or "").strip()
+                if inv_id:
+                    self.synchronize_invoice_payment_status(company_id, inv_id, session=sess)
 
             # Audit Log
             audit = AuditLog(
@@ -1049,6 +1330,16 @@ class TraditionalPaymentService:
             receipt.reversal_reason = clean_reason
             receipt.updated_at = utc_now()
             sess.flush()
+
+            # Synchronize payment status for all previously allocated invoices
+            affected_inv_ids = sess.scalars(
+                select(ReceiptAllocation.invoice_id)
+                .where(ReceiptAllocation.receipt_id == receipt.id)
+                .distinct()
+            ).all()
+            for inv_id in affected_inv_ids:
+                if inv_id:
+                    self.synchronize_invoice_payment_status(company_id, inv_id, session=sess)
 
             # Audit Log
             audit = AuditLog(
@@ -1196,7 +1487,7 @@ class TraditionalPaymentService:
             raise InvalidSupplierAccountError(f"Supplier account '{acc.name}' ({acc.code}) is inactive.")
 
         acc_type = (acc.account_type or "").strip()
-        if acc_type not in ("Creditor", "Both"):
+        if not is_creditor_account_type(acc_type):
             raise InvalidSupplierAccountError(
                 f"Account '{acc.name}' ({acc.code}) is of type '{acc_type}'. Only 'Creditor' or 'Both' accounts can receive supplier disbursements."
             )
@@ -1419,6 +1710,10 @@ class TraditionalPaymentService:
 
                 bill_no = str(alloc.get("bill_number") or "").strip() or None
                 pv_id = str(alloc.get("purchase_voucher_id") or "").strip() or None
+
+                pv_id, bill_no = self._validate_purchase_bill_allocation(
+                    sess, company_id, supplier_account_id, pv_id, bill_no, alloc_amt, disc_amt, idx
+                )
 
                 ref_key = pv_id or bill_no
                 if ref_key:
@@ -1699,6 +1994,10 @@ class TraditionalPaymentService:
 
                 bill_no = str(alloc.get("bill_number") or "").strip() or None
                 pv_id = str(alloc.get("purchase_voucher_id") or "").strip() or None
+
+                pv_id, bill_no = self._validate_purchase_bill_allocation(
+                    sess, company_id, payment.supplier_account_id, pv_id, bill_no, alloc_amt, disc_amt, idx
+                )
 
                 total_new_allocated += alloc_amt
 
@@ -2068,6 +2367,52 @@ class TraditionalPaymentService:
         )
         return out.get("unpaid_invoices", [])
 
+    def _validate_purchase_bill_allocation(
+        self,
+        sess: Session,
+        company_id: str,
+        supplier_account_id: str,
+        pv_id: Optional[str],
+        bill_no: Optional[str],
+        alloc_amt: Decimal,
+        disc_amt: Decimal,
+        idx: int,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Validates linked PurchaseVoucher allocation against company, supplier, and remaining bill due."""
+        if not pv_id:
+            return pv_id, bill_no
+
+        pv = sess.scalar(
+            select(PurchaseVoucher).where(
+                and_(PurchaseVoucher.company_id == company_id, PurchaseVoucher.id == pv_id)
+            )
+        )
+        if not pv:
+            raise ValueError(f"Allocation line {idx}: Purchase voucher '{pv_id}' not found for company.")
+        if str(pv.supplier_id or "").strip() != str(supplier_account_id).strip():
+            raise ValueError(f"Allocation line {idx}: Purchase voucher '{pv.vch_no}' belongs to another supplier.")
+        if (pv.is_cancelled or 0) != 0 or (pv.is_draft or 0) != 0:
+            raise ValueError(f"Allocation line {idx}: Purchase voucher '{pv.vch_no}' is cancelled or draft.")
+        if str(pv.payment_type or "CREDIT").strip().upper() != "CREDIT":
+            raise ValueError(
+                f"Allocation line {idx}: Purchase voucher '{pv.vch_no}' ({pv.payment_type}) is already settled and cannot receive bill allocations."
+            )
+
+        out_info = self.get_supplier_invoice_outstanding(
+            company_id=company_id,
+            bill_number_or_voucher_id=pv.id,
+            supplier_account_id=supplier_account_id,
+            total_bill_amount=pv.grand_total,
+            session=sess,
+        )
+        bill_out = Decimal(str(out_info["outstanding_amount"] or "0.00"))
+        if (alloc_amt + disc_amt) > bill_out:
+            raise OverAllocationError(
+                f"Allocation line {idx}: Amount ({alloc_amt + disc_amt}) exceeds remaining bill due ({bill_out}) for '{pv.vch_no}'."
+            )
+        resolved_bill_no = bill_no or pv.vch_no
+        return pv.id, resolved_bill_no
+
     def get_supplier_bills_for_payment(
         self,
         company_id: str,
@@ -2077,14 +2422,112 @@ class TraditionalPaymentService:
         session: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
-        Retrieves purchase bills for a supplier. When Friend 2's Purchase module
-        is pending, returns structured guidance enabling direct on-account payments.
+        Retrieves unpaid and partially paid Traditional purchase bills for a supplier,
+        computing dynamic outstanding balances against posted payment allocations.
         """
-        return {
-            "supplier_id": supplier_id,
-            "bills": [],
-            "message": "Purchase module integration pending (Friend 2). Direct on-account payments and supplier advances are fully enabled.",
-        }
+        if not company_id or not supplier_id:
+            raise ValueError("company_id and supplier_id are required.")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            self._validate_supplier_account(sess, company_id, supplier_id)
+
+            inspector = inspect(sess.get_bind())
+            if not inspector.has_table("purchase_vouchers"):
+                return {
+                    "supplier_id": supplier_id,
+                    "bills": [],
+                    "unpaid_count": 0,
+                    "total_bills_outstanding": "0.00",
+                }
+
+            query = select(PurchaseVoucher).where(
+                and_(
+                    PurchaseVoucher.company_id == company_id,
+                    PurchaseVoucher.supplier_id == supplier_id.strip(),
+                    PurchaseVoucher.is_cancelled == 0,
+                    PurchaseVoucher.is_draft == 0,
+                )
+            )
+            if branch_id:
+                query = query.where(PurchaseVoucher.branch_id == branch_id)
+            query = query.order_by(PurchaseVoucher.vch_date.asc(), PurchaseVoucher.created_at.asc())
+            vouchers = sess.scalars(query).all()
+
+            norm_as_of = _normalize_date(as_of_date) if as_of_date else None
+            bills: List[Dict[str, Any]] = []
+            total_out = Decimal("0.00")
+
+            for pv in vouchers:
+                if norm_as_of and _normalize_date(pv.vch_date) > norm_as_of:
+                    continue
+                pm_upper = str(pv.payment_type or "CREDIT").strip().upper()
+                if pm_upper != "CREDIT":
+                    continue
+
+                gt = round_money(pv.grand_total or Decimal("0.00"))
+                alloc_q = (
+                    select(
+                        func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")),
+                        func.coalesce(func.sum(PaymentAllocation.discount_amount), Decimal("0.00")),
+                    )
+                    .join(SupplierPayment, SupplierPayment.id == PaymentAllocation.payment_id)
+                    .where(
+                        and_(
+                            SupplierPayment.company_id == company_id,
+                            SupplierPayment.supplier_account_id == supplier_id.strip(),
+                            SupplierPayment.status == "POSTED",
+                            or_(
+                                PaymentAllocation.purchase_voucher_id == pv.id,
+                                and_(
+                                    PaymentAllocation.purchase_voucher_id.is_(None),
+                                    PaymentAllocation.bill_number == pv.vch_no,
+                                ),
+                            ),
+                        )
+                    )
+                )
+                res = sess.execute(alloc_q).first()
+                tot_alloc = round_money(res[0] if res else Decimal("0.00"))
+                tot_disc = round_money(res[1] if res else Decimal("0.00"))
+                ret_q = select(func.coalesce(func.sum(PurchaseReturn.grand_total), Decimal("0.00"))).where(
+                    and_(
+                        PurchaseReturn.company_id == company_id,
+                        PurchaseReturn.original_voucher_id == pv.id,
+                        PurchaseReturn.status == "POSTED",
+                    )
+                )
+                tot_returned = round_money(sess.scalar(ret_q) or Decimal("0.00"))
+                outstanding = max(Decimal("0.00"), gt - tot_alloc - tot_disc - tot_returned)
+                if outstanding <= Decimal("0.00"):
+                    continue
+
+                p_status = "PARTIALLY PAID" if (tot_alloc + tot_disc) > Decimal("0.00") else "UNPAID"
+                total_out += outstanding
+                bills.append({
+                    "purchase_voucher_id": pv.id,
+                    "vch_no": pv.vch_no,
+                    "bill_number": pv.vch_no,
+                    "supplier_invoice_no": pv.supplier_invoice_no,
+                    "vch_date": pv.vch_date,
+                    "supplier_invoice_date": pv.supplier_invoice_date,
+                    "grand_total": str(gt),
+                    "total_allocated": str(tot_alloc),
+                    "total_discount": str(tot_disc),
+                    "outstanding_amount": str(outstanding),
+                    "payment_status": p_status,
+                })
+
+            return {
+                "supplier_id": supplier_id,
+                "bills": bills,
+                "unpaid_count": len(bills),
+                "total_bills_outstanding": str(round_money(total_out)),
+            }
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
 
     def list_customers_outstanding(
         self,
@@ -2115,4 +2558,886 @@ class TraditionalPaymentService:
             as_of_date=as_of_date,
             session=session,
         )
+
+    def audit_sales_invoices_payment_status(
+        self, company_id: str, session: Optional[Session] = None
+    ) -> Dict[str, Any]:
+        """
+        Conducts a read-only audit of sales invoice payment statuses against
+        authoritative outstanding balances and allocation histories.
+        """
+        from services.traditional_financial_reconciliation_service import (
+            TraditionalFinancialReconciliationService,
+        )
+        recon_svc = TraditionalFinancialReconciliationService(
+            db_manager=self.db,
+            accounting_service=self.accounting_service,
+            payment_service=self,
+        )
+        return recon_svc.audit_sales_invoices_payment_status(company_id, session=session)
+
+    # ==============================================================================
+    # Stage B2.4: Sales Return Credit Allocation & Refund Settlement Integration
+    # ==============================================================================
+
+    def _allocate_refund_voucher_number(
+        self,
+        session: Session,
+        company_id: str,
+        branch_id: str,
+        refund_date: str,
+        series: str = "Main",
+    ) -> str:
+        """Atomically allocates the next sequential voucher number for customer refunds."""
+        clean_series = series.strip() if series else "Main"
+        financial_year = self.accounting_service.derive_financial_year(refund_date)
+
+        seq_query = select(VoucherSequence).where(
+            and_(
+                VoucherSequence.company_id == company_id,
+                VoucherSequence.branch_id == branch_id,
+                VoucherSequence.financial_year == financial_year,
+                VoucherSequence.series == f"REF_{clean_series}",
+            )
+        )
+        if not self.db.is_sqlite:
+            seq_query = seq_query.with_for_update()
+
+        seq_row = session.scalar(seq_query)
+
+        max_existing = session.scalar(
+            select(func.count(CustomerRefund.id)).where(
+                and_(
+                    CustomerRefund.company_id == company_id,
+                    CustomerRefund.financial_year == financial_year,
+                )
+            )
+        ) or 0
+
+        current_seq = seq_row.current_number if seq_row else 0
+        allocated_seq = max(current_seq, max_existing, 0) + 1
+        prefix = seq_row.prefix if seq_row and seq_row.prefix is not None else f"REF-{financial_year}-"
+        padding = seq_row.padding if seq_row and seq_row.padding else 4
+        vch_no = f"{prefix}{allocated_seq:0{padding}d}"
+
+        if not seq_row:
+            seq_row = VoucherSequence(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                branch_id=branch_id,
+                financial_year=financial_year,
+                series=f"REF_{clean_series}",
+                current_number=allocated_seq,
+                prefix=prefix,
+                padding=padding,
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+            session.add(seq_row)
+        else:
+            seq_row.current_number = allocated_seq
+            seq_row.updated_at = utc_now()
+
+        session.flush()
+        return vch_no
+
+    def _credit_alloc_to_dict(
+        self,
+        alloc: CreditNoteAllocation,
+        inv: Optional[SaleInvoice] = None,
+        sr: Optional[SaleReturn] = None,
+    ) -> Dict[str, Any]:
+        """Serializes CreditNoteAllocation model into standard dict response."""
+        return {
+            "id": alloc.id,
+            "company_id": alloc.company_id,
+            "branch_id": alloc.branch_id,
+            "return_id": alloc.return_id,
+            "return_voucher_number": sr.voucher_number if sr else None,
+            "invoice_id": alloc.invoice_id,
+            "invoice_voucher_number": inv.voucher_number if inv else None,
+            "allocation_date": alloc.allocation_date,
+            "allocated_amount": str(alloc.allocated_amount),
+            "status": alloc.status,
+            "reversal_reason": alloc.reversal_reason,
+            "notes": alloc.notes,
+            "created_by": alloc.created_by,
+            "created_at": alloc.created_at.isoformat() if alloc.created_at else None,
+        }
+
+    def _refund_to_dict(
+        self,
+        refund: CustomerRefund,
+        sr: Optional[SaleReturn] = None,
+    ) -> Dict[str, Any]:
+        """Serializes CustomerRefund model into standard dict response."""
+        return {
+            "id": refund.id,
+            "company_id": refund.company_id,
+            "branch_id": refund.branch_id,
+            "financial_year": refund.financial_year,
+            "voucher_number": refund.voucher_number,
+            "refund_date": refund.refund_date,
+            "customer_account_id": refund.customer_account_id,
+            "source_return_id": refund.source_return_id,
+            "source_return_number": sr.voucher_number if sr else None,
+            "payment_account_id": refund.payment_account_id,
+            "payment_method": refund.payment_method,
+            "amount": str(refund.amount),
+            "reference_number": refund.reference_number,
+            "journal_id": refund.journal_id,
+            "notes": refund.notes,
+            "status": refund.status,
+            "reversal_reason": refund.reversal_reason,
+            "created_by": refund.created_by,
+            "created_at": refund.created_at.isoformat() if refund.created_at else None,
+        }
+
+    def get_sales_return_credit_status(
+        self,
+        company_id: str,
+        return_id: str,
+        as_of_date: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Calculates the complete credit lifecycle status for a Sales Return (Credit Note):
+        1. G_ret = Return Grand Total
+        2. C_applied_orig = Portion absorbed against original invoice debt (if linked to an invoice)
+        3. C_unapplied = G_ret - C_applied_orig (Credit available for other invoices or refund)
+        4. C_applied_other = Sum of CreditNoteAllocation rows applied to other invoices (status == 'POSTED')
+        5. C_refunded = Sum of CustomerRefund rows disbursed (status == 'POSTED')
+        6. Available Credit = max(0.00, C_unapplied - C_applied_other - C_refunded)
+        7. Status = Derived credit state (AUTO_ABSORBED, AVAILABLE, PARTIALLY_APPLIED, FULLY_APPLIED, PARTIALLY_REFUNDED, FULLY_REFUNDED)
+        """
+        if not company_id or not return_id:
+            raise ValueError("company_id and return_id are required.")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            sr = sess.scalar(
+                select(SaleReturn).where(
+                    and_(SaleReturn.company_id == company_id, SaleReturn.id == return_id)
+                )
+            )
+            if not sr:
+                raise ValueError(f"Sales return '{return_id}' not found for company '{company_id}'.")
+
+            norm_as_of = _normalize_date(as_of_date) if as_of_date else None
+            sr_date_norm = _normalize_date(sr.return_date)
+            if norm_as_of and sr_date_norm and sr_date_norm > norm_as_of:
+                return {
+                    "return_id": sr.id,
+                    "voucher_number": sr.voucher_number,
+                    "return_date": sr.return_date,
+                    "customer_account_id": sr.account_id,
+                    "party_name": sr.party_name,
+                    "grand_total": str(sr.grand_total),
+                    "original_invoice_id": sr.original_invoice_id,
+                    "applied_to_original": "0.00",
+                    "unapplied_credit": "0.00",
+                    "applied_to_other": "0.00",
+                    "refunded": "0.00",
+                    "available_credit": "0.00",
+                    "status": "NOT_YET_ISSUED",
+                    "as_of_date": as_of_date,
+                }
+
+            grand_total = Decimal(str(sr.grand_total or "0.00"))
+            applied_to_orig = Decimal("0.00")
+
+            if sr.original_invoice_id:
+                orig_inv = sess.scalar(
+                    select(SaleInvoice).where(
+                        and_(SaleInvoice.company_id == company_id, SaleInvoice.id == sr.original_invoice_id)
+                    )
+                )
+                if orig_inv:
+                    inv_grand_total = Decimal(str(orig_inv.grand_total or "0.00"))
+                    # Receipts on original invoice
+                    alloc_rows = sess.execute(
+                        select(ReceiptAllocation, CustomerReceipt)
+                        .join(CustomerReceipt, CustomerReceipt.id == ReceiptAllocation.receipt_id)
+                        .where(
+                            and_(
+                                ReceiptAllocation.invoice_id == orig_inv.id,
+                                CustomerReceipt.company_id == company_id,
+                                CustomerReceipt.status == "POSTED",
+                            )
+                        )
+                    ).all()
+                    tot_rcpts = Decimal("0.00")
+                    for alloc, rcpt in alloc_rows:
+                        rcpt_norm = _normalize_date(rcpt.receipt_date)
+                        if norm_as_of and rcpt_norm and rcpt_norm > norm_as_of:
+                            continue
+                        tot_rcpts += Decimal(str(alloc.allocated_amount or "0.00")) + Decimal(str(alloc.discount_amount or "0.00"))
+
+                    # Query all returns on this original invoice up to this return
+                    prior_returns = sess.scalars(
+                        select(SaleReturn).where(
+                            and_(
+                                SaleReturn.company_id == company_id,
+                                SaleReturn.original_invoice_id == orig_inv.id,
+                                SaleReturn.status.in_(COMMITTED_RETURN_STATUSES),
+                            )
+                        ).order_by(SaleReturn.return_date.asc(), SaleReturn.created_at.asc(), SaleReturn.id.asc())
+                    ).all()
+
+                    # Calculate pre-return capacity absorbed chronologically
+                    if self._is_immediate_paid_invoice(orig_inv):
+                        remaining_capacity = Decimal("0.00")
+                    else:
+                        remaining_capacity = max(Decimal("0.00"), inv_grand_total - tot_rcpts)
+                    for ret in prior_returns:
+                        ret_norm = _normalize_date(ret.return_date)
+                        if norm_as_of and ret_norm and ret_norm > norm_as_of:
+                            continue
+                        ret_gt = Decimal(str(ret.grand_total or "0.00"))
+                        absorbed = min(remaining_capacity, ret_gt)
+                        if ret.id == sr.id:
+                            applied_to_orig = absorbed
+                            break
+                        remaining_capacity = max(Decimal("0.00"), remaining_capacity - absorbed)
+
+            unapplied_credit = max(Decimal("0.00"), grand_total - applied_to_orig)
+
+            # Query downstream credit allocations (status == POSTED)
+            alloc_query = select(CreditNoteAllocation).where(
+                and_(
+                    CreditNoteAllocation.company_id == company_id,
+                    CreditNoteAllocation.return_id == sr.id,
+                    CreditNoteAllocation.status == "POSTED",
+                )
+            )
+            allocs = sess.scalars(alloc_query).all()
+            applied_to_other = Decimal("0.00")
+            for ca in allocs:
+                ca_norm = _normalize_date(ca.allocation_date)
+                if norm_as_of and ca_norm and ca_norm > norm_as_of:
+                    continue
+                applied_to_other += Decimal(str(ca.allocated_amount or "0.00"))
+
+            # Query downstream customer refunds (status == POSTED)
+            refund_query = select(CustomerRefund).where(
+                and_(
+                    CustomerRefund.company_id == company_id,
+                    CustomerRefund.source_return_id == sr.id,
+                    CustomerRefund.status == "POSTED",
+                )
+            )
+            refunds = sess.scalars(refund_query).all()
+            refunded = Decimal("0.00")
+            for rf in refunds:
+                rf_norm = _normalize_date(rf.refund_date)
+                if norm_as_of and rf_norm and rf_norm > norm_as_of:
+                    continue
+                refunded += Decimal(str(rf.amount or "0.00"))
+
+            available_credit = max(Decimal("0.00"), unapplied_credit - applied_to_other - refunded)
+
+            # Derive credit status
+            doc_status = str(sr.status or "").strip().upper()
+            if doc_status in ("CANCELLED", "VOID", "DRAFT"):
+                state = doc_status
+            elif unapplied_credit <= Decimal("0.00"):
+                state = "AUTO_ABSORBED"
+            elif applied_to_other == Decimal("0.00") and refunded == Decimal("0.00"):
+                state = "AVAILABLE"
+            elif available_credit > Decimal("0.00"):
+                if applied_to_other > Decimal("0.00") and refunded == Decimal("0.00"):
+                    state = "PARTIALLY_APPLIED"
+                elif refunded > Decimal("0.00") and applied_to_other == Decimal("0.00"):
+                    state = "PARTIALLY_REFUNDED"
+                else:
+                    state = "PARTIALLY_APPLIED"
+            else:
+                if refunded > Decimal("0.00") and applied_to_other == Decimal("0.00"):
+                    state = "FULLY_REFUNDED"
+                else:
+                    state = "FULLY_APPLIED"
+
+            return {
+                "return_id": sr.id,
+                "voucher_number": sr.voucher_number,
+                "return_date": sr.return_date,
+                "customer_account_id": sr.account_id,
+                "party_name": sr.party_name,
+                "grand_total": str(grand_total),
+                "original_invoice_id": sr.original_invoice_id,
+                "applied_to_original": str(applied_to_orig),
+                "unapplied_credit": str(unapplied_credit),
+                "applied_to_other": str(applied_to_other),
+                "refunded": str(refunded),
+                "available_credit": str(available_credit),
+                "status": state,
+                "as_of_date": as_of_date,
+            }
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
+
+    def get_customer_available_credits(
+        self,
+        company_id: str,
+        customer_account_id: str,
+        as_of_date: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Lists all active sales returns with available unapplied credit for a specific customer.
+        Returns entries ordered chronologically by return_date and voucher_number.
+        """
+        if not company_id or not customer_account_id:
+            raise ValueError("company_id and customer_account_id are required.")
+
+        def _execute(sess: Session) -> List[Dict[str, Any]]:
+            sr_query = (
+                select(SaleReturn)
+                .where(
+                    and_(
+                        SaleReturn.company_id == company_id,
+                        SaleReturn.account_id == customer_account_id,
+                        SaleReturn.status.in_(COMMITTED_RETURN_STATUSES),
+                    )
+                )
+                .order_by(SaleReturn.return_date.asc(), SaleReturn.voucher_number.asc())
+            )
+            returns = sess.scalars(sr_query).all()
+            res = []
+            for sr in returns:
+                c_status = self.get_sales_return_credit_status(
+                    company_id=company_id,
+                    return_id=sr.id,
+                    as_of_date=as_of_date,
+                    session=sess,
+                )
+                if Decimal(str(c_status["available_credit"])) > Decimal("0.00"):
+                    res.append(c_status)
+            return res
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
+
+    def apply_credit_to_invoice(
+        self,
+        company_id: str,
+        return_id: str,
+        invoice_id: str,
+        amount: Union[Decimal, float, int, str],
+        allocation_date: Optional[str] = None,
+        notes: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Applies available unapplied credit from a Sales Return to a customer Sales Invoice.
+        Pure AR Subledger operation: posts no General Ledger journal entry because both
+        invoice and return already reside in the customer's Sundry Debtors ledger account.
+        Atomically records CreditNoteAllocation and updates target SaleInvoice.status.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+        if not return_id:
+            raise ValueError("return_id is required.")
+        if not invoice_id:
+            raise ValueError("invoice_id is required.")
+
+        alloc_amount = round_money(amount)
+        if alloc_amount <= Decimal("0.00"):
+            raise ValueError(f"Allocation amount must be strictly positive. Received: {amount}")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            # 1. Lock and validate sales return
+            sr_query = select(SaleReturn).where(
+                and_(SaleReturn.company_id == company_id, SaleReturn.id == return_id)
+            )
+            if not self.db.is_sqlite:
+                sr_query = sr_query.with_for_update()
+            sr = sess.scalar(sr_query)
+            if not sr:
+                raise ValueError(f"Sales return '{return_id}' not found for company '{company_id}'.")
+            if str(sr.status or "").upper() != "POSTED":
+                raise TraditionalPaymentError(f"Cannot apply credit from return with status '{sr.status}'. Must be POSTED.")
+
+            # 2. Lock and validate target sales invoice
+            inv_query = select(SaleInvoice).where(
+                and_(SaleInvoice.company_id == company_id, SaleInvoice.id == invoice_id)
+            )
+            if not self.db.is_sqlite:
+                inv_query = inv_query.with_for_update()
+            inv = sess.scalar(inv_query)
+            if not inv:
+                raise InvoiceNotFoundError(f"Sales invoice '{invoice_id}' not found for company '{company_id}'.")
+
+            inv_status = str(inv.status or "").strip().upper()
+            if inv_status in ("CANCELLED", "VOID", "DRAFT"):
+                raise InvoiceNotEligibleError(f"Cannot apply credit to invoice '{inv.voucher_number}' with status '{inv_status}'.")
+
+            # 3. Verify customer match
+            if str(inv.account_id or "").strip() != str(sr.account_id or "").strip():
+                raise CustomerMismatchError(
+                    f"Customer account mismatch: Sales return belongs to '{sr.account_id}', but invoice belongs to '{inv.account_id}'."
+                )
+
+            # 4. Chronological & Period checks
+            clean_date = _normalize_date(allocation_date) if allocation_date else _normalize_date(utc_now().strftime("%Y-%m-%d"))
+            if not clean_date:
+                clean_date = utc_now().strftime("%Y-%m-%d")
+
+            sr_date_norm = _normalize_date(sr.return_date)
+            if sr_date_norm and clean_date < sr_date_norm:
+                raise ValueError(f"Allocation date '{clean_date}' cannot be earlier than return date '{sr.return_date}'.")
+
+            inv_date_norm = _normalize_date(inv.vch_date)
+            if inv_date_norm and clean_date < inv_date_norm:
+                raise ValueError(f"Allocation date '{clean_date}' cannot be earlier than invoice date '{inv.vch_date}'.")
+
+            self.accounting_service.validate_period_is_open(company_id, clean_date, session=sess)
+
+            # 5. Check available credit on return
+            c_status = self.get_sales_return_credit_status(company_id=company_id, return_id=sr.id, session=sess)
+            available_credit = Decimal(str(c_status["available_credit"]))
+            if alloc_amount > available_credit:
+                raise InsufficientCreditError(
+                    f"Requested credit allocation amount {alloc_amount} exceeds available return credit {available_credit} for return '{sr.voucher_number}'."
+                )
+
+            # 6. Check target invoice outstanding
+            inv_out = self.get_customer_invoice_outstanding(company_id=company_id, invoice_id=inv.id, session=sess)
+            invoice_outstanding = Decimal(str(inv_out["outstanding_amount"]))
+            if invoice_outstanding <= Decimal("0.00"):
+                raise InvoiceAlreadySettledError(f"Invoice '{inv.voucher_number}' is already fully settled (outstanding is 0.00).")
+            if alloc_amount > invoice_outstanding:
+                raise OverAllocationError(
+                    f"Requested credit allocation amount {alloc_amount} exceeds invoice outstanding {invoice_outstanding} for invoice '{inv.voucher_number}'."
+                )
+
+            # 7. Create and persist CreditNoteAllocation
+            alloc = CreditNoteAllocation(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                branch_id=inv.branch_id or sr.branch_id,
+                return_id=sr.id,
+                invoice_id=inv.id,
+                allocation_date=clean_date,
+                allocated_amount=alloc_amount,
+                status="POSTED",
+                notes=notes,
+                created_by=user_id,
+                created_at=utc_now(),
+            )
+            sess.add(alloc)
+            sess.flush()
+
+            # 8. Synchronize invoice payment status
+            new_status = self.synchronize_invoice_payment_status(company_id=company_id, invoice_id=inv.id, session=sess)
+
+            # 9. Audit log
+            audit = AuditLog(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                user_id=user_id,
+                event_type="CREDIT_ALLOCATION_CREATED",
+                entity_type="CREDIT_NOTE_ALLOCATION",
+                entity_id=alloc.id,
+                payload_json=json.dumps({
+                    "return_id": sr.id,
+                    "return_voucher": sr.voucher_number,
+                    "invoice_id": inv.id,
+                    "invoice_voucher": inv.voucher_number,
+                    "allocated_amount": str(alloc_amount),
+                    "invoice_status": new_status,
+                }),
+                created_at=utc_now(),
+            )
+            sess.add(audit)
+            sess.flush()
+
+            return self._credit_alloc_to_dict(alloc, inv=inv, sr=sr)
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    def reverse_credit_allocation(
+        self,
+        company_id: str,
+        allocation_id: str,
+        reversal_reason: str,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Reverses an active CreditNoteAllocation.
+        Restores target invoice outstanding balance, synchronizes SaleInvoice.status,
+        and restores the available credit balance to the source sales return.
+        Pure AR Subledger reversal: no GL journal entry is required.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+        if not allocation_id:
+            raise ValueError("allocation_id is required.")
+        clean_reason = str(reversal_reason or "").strip()
+        if not clean_reason:
+            raise ValueError("reversal_reason is required.")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            alloc_query = select(CreditNoteAllocation).where(
+                and_(CreditNoteAllocation.company_id == company_id, CreditNoteAllocation.id == allocation_id)
+            )
+            if not self.db.is_sqlite:
+                alloc_query = alloc_query.with_for_update()
+            alloc = sess.scalar(alloc_query)
+            if not alloc:
+                raise CreditAllocationNotFoundError(f"Credit note allocation '{allocation_id}' not found for company '{company_id}'.")
+            if str(alloc.status or "").upper() == "REVERSED":
+                raise DuplicateReversalError(f"Credit allocation '{allocation_id}' is already reversed.")
+
+            # Validate open period
+            rev_date = utc_now().strftime("%Y-%m-%d")
+            self.accounting_service.validate_period_is_open(company_id, rev_date, session=sess)
+
+            # Update allocation status
+            alloc.status = "REVERSED"
+            alloc.reversal_reason = clean_reason
+            alloc.notes = f"{alloc.notes or ''} [REVERSED: {clean_reason}]".strip()
+            sess.flush()
+
+            # Synchronize invoice payment status
+            new_status = self.synchronize_invoice_payment_status(company_id=company_id, invoice_id=alloc.invoice_id, session=sess)
+
+            # Audit log
+            audit = AuditLog(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                user_id=user_id,
+                event_type="CREDIT_ALLOCATION_REVERSED",
+                entity_type="CREDIT_NOTE_ALLOCATION",
+                entity_id=alloc.id,
+                payload_json=json.dumps({
+                    "return_id": alloc.return_id,
+                    "invoice_id": alloc.invoice_id,
+                    "allocated_amount": str(alloc.allocated_amount),
+                    "reversal_reason": clean_reason,
+                    "new_invoice_status": new_status,
+                }),
+                created_at=utc_now(),
+            )
+            sess.add(audit)
+            sess.flush()
+
+            inv = sess.scalar(select(SaleInvoice).where(SaleInvoice.id == alloc.invoice_id))
+            sr = sess.scalar(select(SaleReturn).where(SaleReturn.id == alloc.return_id))
+            return self._credit_alloc_to_dict(alloc, inv=inv, sr=sr)
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    def create_customer_refund(
+        self,
+        company_id: str,
+        source_return_id: str,
+        refund_date: str,
+        amount: Union[Decimal, float, int, str],
+        payment_method: str,
+        payment_account_id: str,
+        customer_account_id: Optional[str] = None,
+        branch_id: Optional[str] = None,
+        reference_number: Optional[str] = None,
+        notes: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Creates and executes a Customer Refund Settlement voucher against available return credit:
+        1. Validates source return status and available unapplied credit.
+        2. Validates customer Debtor account and Cash/Bank disbursement account.
+        3. Allocates sequential refund voucher number (REF-YYYY-XXXX).
+        4. Inserts CustomerRefund record (status = 'POSTED').
+        5. Posts balanced double-entry General Ledger journal entry:
+           - Debit Customer Debtor Account (reduces credit liability)
+           - Credit Payment Account (Cash/Bank asset disbursement)
+        6. Emits tamper-resistant audit log.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+        if not source_return_id:
+            raise ValueError("source_return_id is required.")
+        if not refund_date:
+            raise ValueError("refund_date is required.")
+        if not payment_account_id:
+            raise ValueError("payment_account_id is required.")
+
+        clean_method = str(payment_method or "").strip().upper()
+        if clean_method not in ("CASH", "BANK", "UPI", "CHEQUE", "NEFT", "RTGS", "CARD"):
+            raise ValueError(f"Invalid payment method '{payment_method}'.")
+
+        ref_amt = round_money(amount)
+        if ref_amt <= Decimal("0.00"):
+            raise ValueError(f"Refund amount must be strictly positive. Received: {amount}")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            # 1. Lock and validate source sales return
+            sr_query = select(SaleReturn).where(
+                and_(SaleReturn.company_id == company_id, SaleReturn.id == source_return_id)
+            )
+            if not self.db.is_sqlite:
+                sr_query = sr_query.with_for_update()
+            sr = sess.scalar(sr_query)
+            if not sr:
+                raise ValueError(f"Sales return '{source_return_id}' not found for company '{company_id}'.")
+            if str(sr.status or "").upper() != "POSTED":
+                raise TraditionalPaymentError(f"Cannot refund against return with status '{sr.status}'. Must be POSTED.")
+
+            # 2. Customer account validation
+            cust_id = customer_account_id or sr.account_id
+            if str(cust_id).strip() != str(sr.account_id).strip():
+                raise CustomerMismatchError(f"Customer account '{cust_id}' does not match return account '{sr.account_id}'.")
+
+            # 3. Validate payment disbursement account
+            pay_acc = self._validate_deposit_account(sess, company_id, payment_account_id, clean_method)
+
+            # 4. Period & date validation
+            clean_date = _normalize_date(refund_date)
+            self.accounting_service.validate_period_is_open(company_id, clean_date, session=sess)
+
+            sr_date_norm = _normalize_date(sr.return_date)
+            if sr_date_norm and clean_date < sr_date_norm:
+                raise ValueError(f"Refund date '{clean_date}' cannot be earlier than return date '{sr.return_date}'.")
+
+            # 5. Check available credit
+            c_status = self.get_sales_return_credit_status(company_id=company_id, return_id=sr.id, session=sess)
+            available_credit = Decimal(str(c_status["available_credit"]))
+            if ref_amt > available_credit:
+                raise InsufficientCreditError(
+                    f"Requested refund amount {ref_amt} exceeds available return credit {available_credit} for return '{sr.voucher_number}'."
+                )
+
+            # 6. Allocate voucher sequence
+            eff_branch = branch_id or sr.branch_id
+            vch_no = self._allocate_refund_voucher_number(sess, company_id, eff_branch, clean_date)
+            fy = self.accounting_service.derive_financial_year(clean_date)
+
+            # 7. Create CustomerRefund record
+            refund = CustomerRefund(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                branch_id=eff_branch,
+                financial_year=fy,
+                voucher_number=vch_no,
+                refund_date=clean_date,
+                customer_account_id=cust_id,
+                source_return_id=sr.id,
+                payment_account_id=pay_acc.id,
+                payment_method=clean_method,
+                amount=ref_amt,
+                reference_number=reference_number,
+                notes=notes,
+                status="POSTED",
+                created_by=user_id,
+                created_at=utc_now(),
+            )
+            sess.add(refund)
+            sess.flush()
+
+            # 8. Post double-entry General Ledger journal entry
+            journal_res = self.accounting_service.record_customer_refund_journal(
+                company_id=company_id,
+                branch_id=eff_branch,
+                refund_id=refund.id,
+                refund_number=vch_no,
+                refund_date=clean_date,
+                customer_account_id=cust_id,
+                payment_account_id=pay_acc.id,
+                amount=ref_amt,
+                narration=notes or f"Customer Refund #{vch_no} against Return #{sr.voucher_number}",
+                user_id=user_id,
+                session=sess,
+            )
+            refund.journal_id = journal_res["id"]
+            sess.flush()
+
+            # 9. Audit log
+            audit = AuditLog(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                user_id=user_id,
+                event_type="CUSTOMER_REFUND_CREATED",
+                entity_type="CUSTOMER_REFUND",
+                entity_id=refund.id,
+                payload_json=json.dumps({
+                    "voucher_number": vch_no,
+                    "source_return_id": sr.id,
+                    "source_return_number": sr.voucher_number,
+                    "customer_account_id": cust_id,
+                    "amount": str(ref_amt),
+                    "payment_method": clean_method,
+                    "journal_id": refund.journal_id,
+                }),
+                created_at=utc_now(),
+            )
+            sess.add(audit)
+            sess.flush()
+
+            return self._refund_to_dict(refund, sr=sr)
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    def reverse_customer_refund(
+        self,
+        company_id: str,
+        refund_id: str,
+        reversal_reason: str,
+        reversal_date: Optional[str] = None,
+        user_id: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Reverses an active CustomerRefund voucher.
+        Posts a compensating double-entry GL journal reversal (Dr Cash/Bank, Cr Debtor)
+        and restores the credit balance to the source sales return.
+        """
+        if not company_id:
+            raise ValueError("company_id is required.")
+        if not refund_id:
+            raise ValueError("refund_id is required.")
+        clean_reason = str(reversal_reason or "").strip()
+        if not clean_reason:
+            raise ValueError("reversal_reason is required.")
+
+        def _execute(sess: Session) -> Dict[str, Any]:
+            rf_query = select(CustomerRefund).where(
+                and_(CustomerRefund.company_id == company_id, CustomerRefund.id == refund_id)
+            )
+            if not self.db.is_sqlite:
+                rf_query = rf_query.with_for_update()
+            refund = sess.scalar(rf_query)
+            if not refund:
+                raise CustomerRefundNotFoundError(f"Customer refund '{refund_id}' not found for company '{company_id}'.")
+            if str(refund.status or "").upper() == "REVERSED":
+                raise DuplicateReversalError(f"Customer refund '{refund_id}' is already reversed.")
+
+            rev_date = _normalize_date(reversal_date) if reversal_date else _normalize_date(utc_now().strftime("%Y-%m-%d"))
+            self.accounting_service.validate_period_is_open(company_id, rev_date, session=sess)
+
+            # Reversal of GL journal
+            if refund.journal_id:
+                self.accounting_service.reverse_journal_entry(
+                    company_id=company_id,
+                    journal_id=refund.journal_id,
+                    reversal_reason=clean_reason,
+                    reversal_date=rev_date,
+                    user_id=user_id,
+                    session=sess,
+                )
+
+            # Update refund status
+            refund.status = "REVERSED"
+            refund.reversal_reason = clean_reason
+            refund.notes = f"{refund.notes or ''} [REVERSED: {clean_reason}]".strip()
+            sess.flush()
+
+            # Audit log
+            audit = AuditLog(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                user_id=user_id,
+                event_type="CUSTOMER_REFUND_REVERSED",
+                entity_type="CUSTOMER_REFUND",
+                entity_id=refund.id,
+                payload_json=json.dumps({
+                    "voucher_number": refund.voucher_number,
+                    "amount": str(refund.amount),
+                    "reversal_reason": clean_reason,
+                    "reversal_date": rev_date,
+                }),
+                created_at=utc_now(),
+            )
+            sess.add(audit)
+            sess.flush()
+
+            sr = sess.scalar(select(SaleReturn).where(SaleReturn.id == refund.source_return_id))
+            return self._refund_to_dict(refund, sr=sr)
+
+        if session is not None:
+            return _execute(session)
+        with self.db.session_scope() as sess:
+            return _execute(sess)
+
+    def get_customer_refund(
+        self,
+        company_id: str,
+        refund_id: str,
+        session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """Fetches individual customer refund voucher details."""
+        if not company_id or not refund_id:
+            raise ValueError("company_id and refund_id are required.")
+
+        def _execute(sess: Session):
+            refund = sess.scalar(
+                select(CustomerRefund).where(
+                    and_(CustomerRefund.company_id == company_id, CustomerRefund.id == refund_id)
+                )
+            )
+            if not refund:
+                raise CustomerRefundNotFoundError(f"Customer refund '{refund_id}' not found for company '{company_id}'.")
+            sr = sess.scalar(select(SaleReturn).where(SaleReturn.id == refund.source_return_id))
+            return self._refund_to_dict(refund, sr=sr)
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
+
+    def list_customer_refunds(
+        self,
+        company_id: str,
+        customer_account_id: Optional[str] = None,
+        source_return_id: Optional[str] = None,
+        status: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        session: Optional[Session] = None,
+    ) -> List[Dict[str, Any]]:
+        """Lists customer refund vouchers with optional filtering."""
+        if not company_id:
+            raise ValueError("company_id is required.")
+
+        def _execute(sess: Session):
+            stmt = select(CustomerRefund).where(CustomerRefund.company_id == company_id)
+            if customer_account_id:
+                stmt = stmt.where(CustomerRefund.customer_account_id == customer_account_id)
+            if source_return_id:
+                stmt = stmt.where(CustomerRefund.source_return_id == source_return_id)
+            if status:
+                stmt = stmt.where(CustomerRefund.status == status.upper())
+            if start_date:
+                stmt = stmt.where(CustomerRefund.refund_date >= _normalize_date(start_date))
+            if end_date:
+                stmt = stmt.where(CustomerRefund.refund_date <= _normalize_date(end_date))
+
+            stmt = stmt.order_by(CustomerRefund.refund_date.desc(), CustomerRefund.created_at.desc())
+            rows = sess.scalars(stmt).all()
+            res = []
+            for r in rows:
+                sr = sess.scalar(select(SaleReturn).where(SaleReturn.id == r.source_return_id))
+                res.append(self._refund_to_dict(r, sr=sr))
+            return res
+
+        if session is not None:
+            return _execute(session)
+        with self.db.read_session_scope() as sess:
+            return _execute(sess)
+
 

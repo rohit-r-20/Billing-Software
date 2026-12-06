@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Dict, Any, List, Optional, Tuple
 from db.database import db_manager, DatabaseManager
 from services.company_service import resolve_cached_company_id
+from services.tax_service import to_decimal, round_money
 from core.logging_config import logger
 
 
@@ -214,8 +215,9 @@ class SupplierService:
         city = (data.get("city") or "").strip()
         state = (data.get("state") or "Tamilnadu").strip()
         pincode = (data.get("pincode") or "").strip()
-        op_bal = float(data.get("opening_balance") or data.get("op_bal") or 0.0)
-        credit_limit = float(data.get("credit_limit") or 0.0)
+        raw_op = data.get("opening_balance") if data.get("opening_balance") is not None else data.get("op_bal")
+        op_bal = float(round_money(to_decimal(raw_op, "0.0")))
+        credit_limit = float(round_money(to_decimal(data.get("credit_limit"), "0.0")))
         payment_terms = int(data.get("payment_terms") or 30)
         bank_name = (data.get("bank_name") or "").strip()
         bank_acc = (data.get("bank_acc") or "").strip()
@@ -372,64 +374,68 @@ class SupplierService:
             except Exception:
                 returns = []
 
-        # Combine and compute running balance
-        running = supplier.get("opening_balance", 0.0)
+        # Combine and compute running balance using Decimal precision
+        running = round_money(to_decimal(supplier.get("opening_balance", 0.0), "0"))
         combined = []
         combined.append({
             "date": supplier.get("created_at", "")[:10] if supplier.get("created_at") else "",
             "type": "OPENING_BALANCE",
             "ref_no": "-",
             "debit": 0.0,
-            "credit": running,
-            "balance": running,
+            "credit": float(running),
+            "balance": float(running),
             "narration": "Opening Balance"
         })
 
-        all_tx = sorted(purchases + returns, key=lambda x: str(x.get("date", "")))
+        from services.reporting_service import normalize_to_iso_date
+        all_tx = sorted(
+            purchases + returns,
+            key=lambda x: normalize_to_iso_date(x.get("date")) or str(x.get("date", ""))
+        )
         for tx in all_tx:
             t = tx.get("type")
             if t == "PURCHASE":
-                amt = float(tx.get("debit") or 0.0)
-                paid = float(tx.get("amount_paid") or 0.0)
-                unpaid = amt - paid
-                running += unpaid
+                amt = round_money(to_decimal(tx.get("debit"), "0"))
+                paid = round_money(to_decimal(tx.get("amount_paid"), "0"))
+                # Add full purchase bill credit first, then subtract any immediate payment once.
+                running = round_money(running + amt)
                 combined.append({
                     "date": tx.get("date"),
                     "type": "PURCHASE",
                     "ref_no": f"{tx.get('vch_no')} (Bill: {tx.get('supplier_invoice_no')})",
                     "debit": 0.0,
-                    "credit": amt,
-                    "balance": running,
+                    "credit": float(amt),
+                    "balance": float(running),
                     "narration": tx.get("narration") or f"Purchase Bill #{tx.get('supplier_invoice_no')}"
                 })
-                if paid > 0:
-                    running -= paid
+                if paid > Decimal("0.00"):
+                    running = round_money(running - paid)
                     combined.append({
                         "date": tx.get("date"),
                         "type": "PAYMENT",
                         "ref_no": tx.get("vch_no"),
-                        "debit": paid,
+                        "debit": float(paid),
                         "credit": 0.0,
-                        "balance": running,
+                        "balance": float(running),
                         "narration": f"Immediate Payment ({tx.get('payment_type')})"
                     })
             elif t == "PURCHASE_RETURN":
-                amt = float(tx.get("credit") or 0.0)
-                running -= amt
+                amt = round_money(to_decimal(tx.get("credit"), "0"))
+                running = round_money(running - amt)
                 combined.append({
                     "date": tx.get("date"),
                     "type": "PURCHASE_RETURN",
                     "ref_no": tx.get("vch_no"),
-                    "debit": amt,
+                    "debit": float(amt),
                     "credit": 0.0,
-                    "balance": running,
+                    "balance": float(running),
                     "narration": tx.get("narration") or "Goods Return"
                 })
 
         return {
             "supplier": supplier,
             "entries": combined,
-            "closing_balance": running
+            "closing_balance": float(running)
         }
 
 

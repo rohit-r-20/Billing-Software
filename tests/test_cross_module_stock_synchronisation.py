@@ -29,6 +29,10 @@ from services.inventory_service import inventory_service
 from desktop.web_bridge import BackendBridge
 
 
+# Ensure disposable test database has migrations applied
+db_manager.run_migrations()
+
+
 def _get_or_create_test_company() -> str:
     with db_manager.get_connection() as conn:
         row = conn.execute("SELECT id FROM companies WHERE code = 'COMP0001' LIMIT 1;").fetchone()
@@ -39,6 +43,18 @@ def _get_or_create_test_company() -> str:
 
 
 COMPANY_ID = _get_or_create_test_company()
+
+
+@pytest.fixture
+def auth_bridge():
+    """Provides an authenticated BackendBridge fixture with automatic session cleanup."""
+    inventory_service.invalidate_alerts_cache()
+    bridge = BackendBridge()
+    auth_resp = json.loads(bridge.authenticateUser("COMP0001", "A", "a"))
+    assert auth_resp["success"] is True, f"Authentication failed: {auth_resp.get('error')}"
+    yield bridge
+    bridge.logout()
+    inventory_service.invalidate_alerts_cache()
 
 # Ensure customer masters exist for cross-module synchronisation tests
 with db_manager.get_connection() as _conn:
@@ -94,7 +110,7 @@ def _create_item(company_id: str, branch_id: str, op_qty: float = 100.0, reorder
 # ---------------------------------------------------------------------------
 # Requirement 1 & 2: Shared inventory records & immediate reflection
 # ---------------------------------------------------------------------------
-def test_req1_and_req2_both_billing_modes_update_same_inventory_records():
+def test_req1_and_req2_both_billing_modes_update_same_inventory_records(auth_bridge):
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_item(COMPANY_ID, branch_id, op_qty=100.0)
 
@@ -112,7 +128,7 @@ def test_req1_and_req2_both_billing_modes_update_same_inventory_records():
     assert stock_after_tb == 75.0, "Traditional Billing must deduct stock immediately."
 
     # 2. Fast Billing sale of 15 units on the same product
-    bridge = BackendBridge()
+    bridge = auth_bridge
     fast_payload = {
         "party_name": "CASH",
         "sale_type": "L/GST-18%",
@@ -138,7 +154,7 @@ def test_req1_and_req2_both_billing_modes_update_same_inventory_records():
 # ---------------------------------------------------------------------------
 # Requirement 3: Notifications generated regardless of billing mode
 # ---------------------------------------------------------------------------
-def test_req3_low_stock_notifications_generated_regardless_of_mode():
+def test_req3_low_stock_notifications_generated_regardless_of_mode(auth_bridge):
     branch_id = _get_default_branch(COMPANY_ID)
 
     # Case A: Reached via Traditional Billing
@@ -156,7 +172,7 @@ def test_req3_low_stock_notifications_generated_regardless_of_mode():
 
     # Case B: Reached via Fast Billing
     item_fb = _create_item(COMPANY_ID, branch_id, op_qty=25.0, reorder_lvl=20.0, min_lvl=10.0)
-    bridge = BackendBridge()
+    bridge = auth_bridge
     fast_payload = {
         "party_name": "CASH",
         "sale_type": "L/GST-18%",
@@ -164,6 +180,7 @@ def test_req3_low_stock_notifications_generated_regardless_of_mode():
         "items": [{"id": item_fb["id"], "name": item_fb["name"], "qty": 7.0, "unit": "Pcs.", "price": 60.0, "tax_rate": 18.0}]
     }
     bridge.createSaleInvoice(COMPANY_ID, json.dumps(fast_payload))
+    inventory_service.invalidate_alerts_cache()
     alerts_fb = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item_fb["id"]]
     assert len(alerts_fb) == 1
     assert alerts_fb[0]["current_stock"] == 18.0
@@ -173,13 +190,15 @@ def test_req3_low_stock_notifications_generated_regardless_of_mode():
 # ---------------------------------------------------------------------------
 # Requirement 4 & 5: Consolidated notifications & correct branch identification
 # ---------------------------------------------------------------------------
-def test_req4_and_req5_authorised_roles_see_consolidated_notifications_with_branch():
+def test_req4_and_req5_authorised_roles_see_consolidated_notifications_with_branch(auth_bridge):
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_item(COMPANY_ID, branch_id, op_qty=15.0, reorder_lvl=20.0, min_lvl=10.0)
+    inventory_service.invalidate_alerts_cache()
 
     # Authorised roles
-    bridge = BackendBridge()
+    bridge = auth_bridge
     for role in ["Business Owner", "Administrator", "Inventory Manager", "Store Manager"]:
+        bridge._authenticated_session["role"] = role
         resp_raw = bridge.getLowStockNotifications(COMPANY_ID, "all", role)
         resp = json.loads(resp_raw)
         assert resp["success"] is True, f"Role {role} must be granted access."
@@ -195,9 +214,17 @@ def test_req4_and_req5_authorised_roles_see_consolidated_notifications_with_bran
 # ---------------------------------------------------------------------------
 # Requirement 6: Cashiers must not gain inventory management access
 # ---------------------------------------------------------------------------
-def test_req6_cashiers_cannot_gain_inventory_management_access():
-    bridge = BackendBridge()
+def test_req6_cashiers_cannot_gain_inventory_management_access(auth_bridge):
+    # Verify unauthenticated call is rejected first
+    unauth_bridge = BackendBridge()
+    unauth_resp = json.loads(unauth_bridge.getLowStockNotifications(COMPANY_ID, "all", "cashier"))
+    assert unauth_resp["success"] is False
+    assert "Authentication required" in unauth_resp["error"]
+
+    # Verify authenticated cashier roles are denied access specifically
+    bridge = auth_bridge
     for cashier_role in ["cashier", "pos_cashier", "fast_billing_cashier"]:
+        bridge._authenticated_session["role"] = cashier_role
         resp_raw = bridge.getLowStockNotifications(COMPANY_ID, "all", cashier_role)
         resp = json.loads(resp_raw)
         assert resp["success"] is False, f"Role {cashier_role} must be denied access."
@@ -207,10 +234,16 @@ def test_req6_cashiers_cannot_gain_inventory_management_access():
 # ---------------------------------------------------------------------------
 # Requirement 7 & 8: No duplicate deduction on printing; print failures do not reverse stock
 # ---------------------------------------------------------------------------
-def test_req7_and_req8_printing_and_reprinting_never_mutate_stock():
+def test_req7_and_req8_printing_and_reprinting_never_mutate_stock(auth_bridge):
+    # Verify unauthenticated printing is blocked
+    unauth_bridge = BackendBridge()
+    unauth_print = json.loads(unauth_bridge.printInvoice(COMPANY_ID, "vch-any", "thermal-80", "EPSON", 1))
+    assert unauth_print["success"] is False
+    assert "Authentication required" in unauth_print["error"]
+
     branch_id = _get_default_branch(COMPANY_ID)
     item = _create_item(COMPANY_ID, branch_id, op_qty=50.0)
-    bridge = BackendBridge()
+    bridge = auth_bridge
 
     # 1. Create sale
     vch = billing_service.create_sale_invoice(
@@ -330,7 +363,7 @@ def test_req10_sales_returns_update_inventory_according_to_return_rules():
 # ---------------------------------------------------------------------------
 # Complete Acceptance Scenario Specified in User Prompt
 # ---------------------------------------------------------------------------
-def test_acceptance_scenario_complete_cross_module_workflow():
+def test_acceptance_scenario_complete_cross_module_workflow(auth_bridge):
     """
     Executes the full user acceptance scenario:
     - Item created with Opening Stock: 100, Reorder Level: 20, Minimum Stock Level: 10
@@ -342,7 +375,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
     - Confirm database quantities and inventory movement records.
     """
     branch_id = _get_default_branch(COMPANY_ID)
-    bridge = BackendBridge()
+    bridge = auth_bridge
 
     # Step 1: Create Item (Opening 100, Reorder 20, Min 10)
     item = _create_item(COMPANY_ID, branch_id, op_qty=100.0, reorder_lvl=20.0, min_lvl=10.0)
@@ -358,6 +391,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
     )
     stock_step2 = inventory_service.get_stock(COMPANY_ID, item["id"], branch_id)
     assert stock_step2 == 60.0, f"Expected stock 60 units after TB sells 40, got {stock_step2}"
+    inventory_service.invalidate_alerts_cache()
     alerts_step2 = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item["id"]]
     assert len(alerts_step2) == 0, "No notification should trigger at stock 60 (above reorder 20)."
 
@@ -373,6 +407,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
     assert fb_resp_1["success"] is True
     stock_step3 = inventory_service.get_stock(COMPANY_ID, item["id"], branch_id)
     assert stock_step3 == 30.0, f"Expected stock 30 units after FB sells 30, got {stock_step3}"
+    inventory_service.invalidate_alerts_cache()
     alerts_step3 = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item["id"]]
     assert len(alerts_step3) == 0, "No notification should trigger at stock 30 (above reorder 20)."
 
@@ -387,6 +422,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
     assert stock_step4 == 20.0, f"Expected stock 20 units, got {stock_step4}"
 
     # Notification must trigger when stock reaches 20
+    inventory_service.invalidate_alerts_cache()
     alerts_step4 = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item["id"]]
     assert len(alerts_step4) == 1, "The system should trigger the reorder notification when stock reaches 20."
     first_alert = alerts_step4[0]
@@ -415,6 +451,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
         assert db_alert_rows[0][0] == first_alert_id, "Existing alert ID must be preserved."
         assert db_alert_rows[0][1] == 15.0, "Existing alert available_qty must be updated to 15."
 
+    inventory_service.invalidate_alerts_cache()
     alerts_step5 = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item["id"]]
     assert len(alerts_step5) == 1
     assert alerts_step5[0]["current_stock"] == 15.0
@@ -435,6 +472,7 @@ def test_acceptance_scenario_complete_cross_module_workflow():
     assert stock_step6 == 65.0, f"Expected stock 65 units after purchase of 50, got {stock_step6}"
 
     # Low-stock alert should become resolved
+    inventory_service.invalidate_alerts_cache()
     active_alerts_after_purc = [a for a in inventory_service.get_active_low_stock_alerts(COMPANY_ID) if a["item_id"] == item["id"]]
     assert len(active_alerts_after_purc) == 0, "Low-stock alert must be resolved after replenishing to 65 units."
 

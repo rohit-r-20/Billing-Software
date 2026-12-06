@@ -22,15 +22,23 @@ if not _test_db_url:
         temp_db = Path(temp_dir) / "anti_matrix_billing_disposable.db"
         shutil.copy2(source_db, temp_db)
         os.environ["DATABASE_URL"] = f"sqlite:///{temp_db}"
+        from db.database import DatabaseManager
+        DatabaseManager(os.environ["DATABASE_URL"]).run_migrations()
     else:
         os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
     source_trad_db = Path(__file__).resolve().parent.parent / "data" / "traditional_billing.db"
-    if source_trad_db.exists() and "TRADITIONAL_DATABASE_URL" not in os.environ:
+    _trad_url = os.environ.get("TRADITIONAL_DATABASE_URL", "").strip()
+    _is_live_trad = "data/traditional_billing.db" in _trad_url or not _trad_url
+    if source_trad_db.exists() and _is_live_trad:
         temp_trad_dir = tempfile.mkdtemp(prefix="amb_trad_test_")
         temp_trad_db = Path(temp_trad_dir) / "traditional_billing_disposable.db"
         shutil.copy2(source_trad_db, temp_trad_db)
         os.environ["TRADITIONAL_DATABASE_URL"] = f"sqlite:///{temp_trad_db}"
+        from db.traditional_database import traditional_db_manager
+        from db.traditional_models import TraditionalBase
+        traditional_db_manager.run_traditional_migrations()
+        TraditionalBase.metadata.create_all(bind=traditional_db_manager.engine)
     os.environ["TESTING"] = "1"
     # Neutralize secondary database URLs that core.configuration checks if DATABASE_URL was absent
     os.environ.pop("SUPABASE_DATABASE_URL", None)
@@ -97,5 +105,70 @@ def session_web_view(qt_app):
     QTimer.singleShot(1000, loop.quit)
     loop.exec_()
 
+    # Authenticate default test session in session_web_view for RouteGuard access
+    def _eval(expr):
+        l = QEventLoop()
+        res = []
+        view.page().runJavaScript(expr, lambda r: (res.append(r), l.quit()))
+        l.exec_()
+        return res[0] if res else None
+
+    def _wait(ms):
+        l = QEventLoop()
+        QTimer.singleShot(ms, l.quit)
+        l.exec_()
+
+    _eval('if (document.getElementById("btn-login-mode-fast")) document.getElementById("btn-login-mode-fast").click();')
+    _wait(500)
+
+    _eval('''(() => {
+        const comp = document.getElementById("login-company-select");
+        if (comp) comp.value = "COMP0001";
+        const u = document.getElementById("login-user-input");
+        if (u) u.value = "A";
+        const p = document.getElementById("login-pwd-input");
+        if (p) p.value = "a";
+        if (typeof handleMainLoginSubmit === "function") {
+            handleMainLoginSubmit();
+        }
+    })()''')
+    _wait(1500)
+
     yield view
     view.close()
+
+
+@pytest.fixture(autouse=True)
+def clean_in_memory_caches():
+    """Ensure in-memory caches (alerts, company resolution) are cleanly reset between tests."""
+    try:
+        from services.inventory_service import invalidate_alerts_cache
+        invalidate_alerts_cache()
+    except Exception:
+        pass
+    try:
+        from services.company_service import invalidate_company_cache
+        invalidate_company_cache()
+    except Exception:
+        pass
+    yield
+    try:
+        from services.inventory_service import invalidate_alerts_cache
+        invalidate_alerts_cache()
+    except Exception:
+        pass
+    try:
+        from services.company_service import invalidate_company_cache
+        invalidate_company_cache()
+    except Exception:
+        pass
+
+
+@pytest.fixture
+def auth_bridge():
+    """Provides a BackendBridge authenticated as COMP0001 / A / a with clean teardown."""
+    from desktop.web_bridge import BackendBridge
+    bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
+    yield bridge
+    bridge.logout()

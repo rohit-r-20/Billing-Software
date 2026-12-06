@@ -107,9 +107,10 @@
 
           <!-- Display Zoom Controls -->
           <div class="header-zoom-strip">
-            <button type="button" class="btn-header-zoom" id="btn-zoom-out" title="Zoom Out (-)">-</button>
+            <button type="button" class="btn-header-zoom" id="btn-zoom-out" title="Zoom Out (Ctrl+-)">-</button>
             <span class="header-zoom-label" id="header-zoom-label">100%</span>
-            <button type="button" class="btn-header-zoom" id="btn-zoom-in" title="Zoom In (+)">+</button>
+            <button type="button" class="btn-header-zoom" id="btn-zoom-in" title="Zoom In (Ctrl++)">+</button>
+            <button type="button" class="btn-header-zoom btn-header-zoom-reset" id="btn-zoom-reset" title="Reset Zoom to 100% (Ctrl+0)">Reset</button>
           </div>
 
           <!-- Compatibility quick-zoom-label -->
@@ -163,6 +164,40 @@
           <span class="tab-mode-indicator" id="tab-mode-indicator">Mode: Traditional Billing</span>
           <button type="button" class="btn-tab-switch-mode" id="btn-tab-switch-mode" title="Open Billing Mode Selection">
             <span>+ Switch Mode</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- STANDALONE OPERATION PAGE NAVBAR (Phase 2C Full-Page Architecture) -->
+      <nav class="standalone-page-navbar" id="standalone-page-navbar" style="display: none;" aria-label="Standalone Operation Navigation">
+        <div class="standalone-nav-left">
+          <button type="button" class="btn-standalone-back" id="btn-standalone-back" title="Return to Dashboard or Previous Page (Alt+Left / Esc)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg>
+            <span class="btn-standalone-back-label" id="btn-standalone-back-label">&larr; Dashboard</span>
+          </button>
+          <div class="standalone-nav-divider"></div>
+          <div class="standalone-nav-title-group">
+            <span class="standalone-nav-module" id="standalone-nav-module">Master</span>
+            <span class="standalone-nav-sep">&rsaquo;</span>
+            <span class="standalone-nav-title" id="standalone-nav-title">Operation</span>
+          </div>
+        </div>
+
+        <!-- Dynamic Standalone Workspace Tabs for multi-tasking across operations -->
+        <div class="standalone-workspace-tabs" id="standalone-workspace-tabs" role="tablist" aria-label="Open Operations">
+        </div>
+
+        <div class="standalone-nav-right">
+          <div class="standalone-context-pill" id="standalone-context-pill">
+            <span class="standalone-company-name" id="standalone-company-name">ANTI MATRIX</span>
+            <span class="standalone-context-dot">&bull;</span>
+            <span class="standalone-branch-name" id="standalone-branch-name">Main Branch</span>
+            <span class="standalone-context-dot">&bull;</span>
+            <span class="standalone-fy-name" id="standalone-fy-name">2026-27</span>
+          </div>
+          <button type="button" class="btn-standalone-close" id="btn-standalone-close" title="Close Operation Workspace (Esc)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            <span>Close</span>
           </button>
         </div>
       </nav>
@@ -867,9 +902,11 @@
             <span class="screen-badge-title" id="account-master-screen-title">Add Account Master</span>
           </div>
           <div class="ribbon-right">
+            <span class="key-hint">Save - F2</span>
             <span class="key-hint">List - F5</span>
             <span class="key-hint">Copy - F12</span>
-            <span class="key-hint">Paste - [F12]</span>
+            <span class="key-hint">Paste - Ctrl+V</span>
+            <span class="key-hint">Exit - Esc</span>
             <button class="ribbon-btn-close" id="btn-acc-close-top" title="Close">&times;</button>
           </div>
         </div>
@@ -930,9 +967,13 @@
                 <div class="field-row">
                   <label class="field-label" for="acc-customer-category">Customer Category</label>
                   <select id="acc-customer-category" class="select-box">
-                    <option value="Direct Customer">Direct Customer (Standard Retail - 0%)</option>
-                    <option value="Commercial">Commercial (B2B Bulk - 5%)</option>
-                    <option value="Sub-Commercial">Sub-Commercial (Wholesale / Regular - 2.5%)</option>
+                    <optgroup label="Commercial">
+                      <option value="Commercial">Commercial</option>
+                      <option value="Sub-Commercial">Sub-Commercial</option>
+                    </optgroup>
+                    <optgroup label="Non-commercial">
+                      <option value="Direct Customer">Direct Customer (Non-commercial)</option>
+                    </optgroup>
                   </select>
                 </div>
                 <div class="field-row with-btn">
@@ -955,6 +996,32 @@
                 <div class="field-row-split">
                   <div class="split-col"><label class="field-label">IFSC Code</label><input type="text" id="acc-bank-ifsc" class="input-uppercase" /></div>
                   <div class="split-col"><label class="field-label">PIN Code</label><input type="text" id="acc-pincode" /></div>
+                </div>
+              </fieldset>
+              <fieldset class="group-box" id="acc-credit-profile-fieldset">
+                <legend class="group-title">Credit Management &amp; Risk Policy</legend>
+                <div class="field-row-split">
+                  <div class="split-col"><label class="field-label" style="cursor: pointer;"><input type="checkbox" id="acc-credit-eligible" checked /> Credit Eligible</label></div>
+                  <div class="split-col"><label class="field-label" style="cursor: pointer;"><input type="checkbox" id="acc-credit-unlimited" /> Unlimited Credit</label></div>
+                </div>
+                <div class="field-row-split">
+                  <div class="split-col"><label class="field-label" for="acc-credit-limit">Credit Limit (₹)</label><input type="number" step="0.01" min="0" id="acc-credit-limit" value="0.00" /></div>
+                  <div class="split-col"><label class="field-label" for="acc-credit-days">Credit Terms (Days)</label><input type="number" min="0" max="365" id="acc-credit-days" value="0" /></div>
+                </div>
+                <div class="field-row-split">
+                  <div class="split-col"><label class="field-label" for="acc-credit-mode">Enforcement Mode</label>
+                    <select id="acc-credit-mode" class="small-select" style="width: 100%;">
+                      <option value="WARNING">Warning</option>
+                      <option value="CONTROLLED_OVERRIDE">Controlled Override</option>
+                      <option value="HARD_BLOCK">Hard Block</option>
+                      <option value="INFORMATIONAL">Informational</option>
+                    </select>
+                  </div>
+                  <div class="split-col"><label class="field-label" style="cursor: pointer; color: #dc2626;"><input type="checkbox" id="acc-credit-hold" /> Credit Hold</label></div>
+                </div>
+                <div class="field-row" id="acc-credit-hold-reason-row" style="display: none;">
+                  <label class="field-label" for="acc-credit-hold-reason">Hold Reason</label>
+                  <input type="text" id="acc-credit-hold-reason" placeholder="Administrative reason for credit hold" />
                 </div>
               </fieldset>
               <fieldset class="group-box extra-info-box">
@@ -1300,8 +1367,11 @@
             <span class="screen-badge-title" id="sales-voucher-screen-title">Add Sales Voucher</span>
           </div>
           <div class="ribbon-right">
+            <span class="key-hint">Save - F2</span>
             <span class="key-hint">List - F5</span>
-            <span class="key-hint">Paste - [F12]</span>
+            <span class="key-hint">Copy - F12</span>
+            <span class="key-hint">Paste - Ctrl+V</span>
+            <span class="key-hint">Exit - Esc</span>
             <button class="ribbon-btn-close" id="btn-sales-close-top" title="Close">&times;</button>
           </div>
         </div>
@@ -1336,6 +1406,20 @@
                   <option value="L/GST-28%">L/GST-28%</option>
                   <option value="I/GST-18%">I/GST-18%</option>
                   <option value="Exempt">Exempt / Zero</option>
+                  <option value="Non-GST">Non-GST</option>
+                </select>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Payment</span>
+                <select id="vch-payment-method" class="select-box">
+                  <option value="CASH">Cash</option>
+                  <option value="BANK">Bank</option>
+                  <option value="UPI">UPI</option>
+                  <option value="CARD">Card</option>
+                  <option value="NEFT">NEFT</option>
+                  <option value="RTGS">RTGS</option>
+                  <option value="CHEQUE">Cheque</option>
+                  <option value="CREDIT">Credit (Customer A/c)</option>
                 </select>
               </div>
             </div>
@@ -1346,6 +1430,7 @@
                 <div class="party-picker-box" style="display: flex; align-items: center; gap: 8px; position: relative;">
                   <input type="text" id="vch-party-input" placeholder="Search Customer from Masters (or Cash)..." autocomplete="off" />
                   <span id="vch-party-category-badge" class="vch-party-category-badge" style="display: none; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; white-space: nowrap;"></span>
+                  <span id="vch-party-credit-badge" class="vch-party-credit-badge" style="display: none; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; white-space: nowrap;"></span>
                   <div id="vch-party-autocomplete-popup" class="vch-autocomplete-popup" style="display: none;"></div>
                 </div>
               </div>
@@ -2049,6 +2134,239 @@
       </section>
 
       <!-- =========================================================
+           VIEW: SALES RETURN WORKSPACE (CREDIT NOTE)
+      ========================================================== -->
+      <section class="screen-view erp-form-screen" id="view-sales-return">
+        <!-- Top Screen Ribbon -->
+        <div class="form-screen-ribbon" style="background: #991b1b;">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-sr-back-dash" title="Back to Dashboard">&larr; Dashboard</button>
+            <span class="screen-badge-title" id="sales-return-screen-title" style="background: #dc2626;">Sales Return (Credit Note)</span>
+            <span class="config-unsaved-badge" id="sr-unsaved-badge" style="display: none;">⚠️ Unsaved Changes</span>
+          </div>
+          <div class="ribbon-right">
+            <span class="key-hint">[F2 Post Return | F4 Add Line | Esc Close]</span>
+            <button class="ribbon-btn-close" id="btn-sr-close-top" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <!-- Sales Return Body -->
+        <div class="master-form-body sales-voucher-body">
+          <input type="hidden" id="sr-ws-orig-vch-id" value="" />
+
+          <!-- Return Header Details -->
+          <div class="voucher-top-bar" style="background: #fff1f2; border: 1px solid #fecdd3; border-radius: 4px; padding: 10px; margin-bottom: 8px;">
+            <div class="vch-meta-row" style="display: flex; gap: 12px; margin-bottom: 8px; flex-wrap: wrap;">
+              <div class="meta-item">
+                <span class="meta-label">Series:</span>
+                <input type="text" id="sr-ws-series" value="Main" class="input-meta-compact" style="width: 80px;" readonly />
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Return Date:</span>
+                <input type="date" id="sr-ws-date" class="input-meta-compact" />
+              </div>
+              <div class="meta-item vch-number-highlight">
+                <span class="meta-label">Credit Note No:</span>
+                <input type="text" id="sr-ws-vch-no" class="input-vch-no" value="Auto (Cr. Note)" style="font-weight: 800; color: #dc2626; width: 130px;" readonly />
+              </div>
+              <div class="meta-item" style="flex: 1; min-width: 200px;">
+                <span class="meta-label" style="font-weight: 700; color: #991b1b;">Original Sales Bill No:</span>
+                <input type="text" id="sr-ws-orig-inv" placeholder="e.g. INV-001 or POS-001" style="border: 1px solid #fda4af; padding: 4px 8px; font-weight: 600; width: 100%; border-radius: 3px;" />
+              </div>
+            </div>
+
+            <div class="vch-meta-row" style="display: flex; gap: 12px; margin-bottom: 8px; align-items: center; flex-wrap: wrap;">
+              <div class="meta-item" style="flex: 2; min-width: 280px;">
+                <span class="meta-label" style="font-weight: 700;">Customer / Party: *</span>
+                <input type="text" id="sr-ws-customer-name" value="Walk-in Customer" placeholder="Customer name..." style="width: 100%; padding: 4px 8px; height: 32px; font-weight: 600; border: 1px solid #cbd5e1; border-radius: 3px;" />
+              </div>
+              <div class="meta-item" style="flex: 1; min-width: 220px;">
+                <span class="meta-label" style="font-weight: 700;">Stock Action:</span>
+                <select id="sr-ws-stock-condition" class="select-box" style="width: 100%; height: 32px;">
+                  <option value="SALEABLE">Restore to Saleable Stock (+)</option>
+                  <option value="DAMAGED">Mark Damaged (No Restock)</option>
+                </select>
+              </div>
+              <div class="meta-item flex-full" style="flex: 2; min-width: 280px;">
+                <span class="meta-label">Return Reason / Remarks:</span>
+                <input type="text" id="sr-ws-reason" placeholder="e.g. Defective item, customer return, wrong size..." style="width: 100%; padding: 4px 8px; height: 32px; border: 1px solid #cbd5e1; border-radius: 3px;" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Items Grid Table -->
+          <div class="voucher-grid-panel" style="flex: 1; overflow-y: auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 4px; margin-bottom: 8px;">
+            <div class="vch-table-wrapper">
+              <table class="vch-grid-table" id="sr-ws-items-table" style="width: 100%; border-collapse: collapse;">
+                <thead>
+                  <tr style="background: #fee2e2; color: #991b1b; font-size: 11px; text-transform: uppercase;">
+                    <th style="width: 35px; text-align: center; padding: 6px;">#</th>
+                    <th style="text-align: left; padding: 6px;">Product / Item</th>
+                    <th style="width: 100px; text-align: right; padding: 6px;">Return Qty *</th>
+                    <th style="width: 110px; text-align: right; padding: 6px;">Rate (₹) *</th>
+                    <th style="width: 80px; text-align: right; padding: 6px;">Tax %</th>
+                    <th style="width: 110px; text-align: right; padding: 6px;">Taxable (₹)</th>
+                    <th style="width: 100px; text-align: right; padding: 6px;">GST (₹)</th>
+                    <th style="width: 120px; text-align: right; padding: 6px;">Net Total (₹)</th>
+                    <th style="width: 50px; text-align: center; padding: 6px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="sr-ws-items-tbody">
+                  <!-- Dynamically populated rows -->
+                </tbody>
+              </table>
+            </div>
+            <div style="padding: 8px 12px; background: #fff5f5; border-top: 1px dashed #fecaca; display: flex; justify-content: space-between; align-items: center;">
+              <button type="button" class="btn-classic" id="btn-sr-add-row" style="background: #ffffff; border: 1px solid #f87171; color: #991b1b; font-weight: 700;">+ Add Return Line Item</button>
+              <span style="font-size: 11px; color: #64748b;">Select product from catalogue or enter name, unit rate, and return quantity.</span>
+            </div>
+          </div>
+
+          <!-- Bottom Summary & Action Ribbon -->
+          <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+            <div style="display: flex; gap: 16px; font-size: 12px; align-items: center;">
+              <div>Items: <strong id="sr-summary-items-count">0</strong></div>
+              <div>Qty: <strong id="sr-summary-total-qty">0.00</strong></div>
+              <div>Taxable: <strong id="sr-summary-taxable">₹ 0.00</strong></div>
+              <div>CGST: <strong id="sr-summary-cgst">₹ 0.00</strong></div>
+              <div>SGST: <strong id="sr-summary-sgst">₹ 0.00</strong></div>
+              <div style="font-size: 15px; color: #dc2626; font-weight: 800; padding: 2px 8px; background: #fef2f2; border-radius: 4px; border: 1px solid #fecaca;">
+                Credit Total: <span id="sr-summary-grand-total">₹ 0.00</span>
+              </div>
+            </div>
+
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button type="button" class="btn-classic" id="btn-sr-clear" style="padding: 6px 14px;">Clear</button>
+              <button type="button" class="btn-classic" id="btn-sr-close-bottom" style="padding: 6px 14px;">Close (Esc)</button>
+              <button type="button" class="btn-classic primary-action-btn" id="btn-sr-submit" style="background: #dc2626; border-color: #b91c1c; font-weight: 800; padding: 6px 22px;">
+                💾 Post Sales Return (Credit Note)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-hotkey-bar">
+          <span>[ Esc - Close ]</span>
+          <span>[ F2 - Post Sales Return ]</span>
+          <span>[ F4 - Add Line Item ]</span>
+        </div>
+      </section>
+
+      <!-- =========================================================
+           VIEW: PURCHASE RETURN WORKSPACE (DEBIT NOTE)
+      ========================================================== -->
+      <section class="screen-view erp-form-screen" id="view-purchase-return">
+        <!-- Top Screen Ribbon -->
+        <div class="form-screen-ribbon" style="background: #7e22ce;">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-pr-back-dash" title="Back to Dashboard">&larr; Dashboard</button>
+            <span class="screen-badge-title" id="purchase-return-screen-title" style="background: #9333ea;">Purchase Return (Debit Note)</span>
+            <span class="config-unsaved-badge" id="pr-unsaved-badge" style="display: none;">⚠️ Unsaved Changes</span>
+          </div>
+          <div class="ribbon-right">
+            <span class="key-hint">[F2 Post Return | F4 Add Line | Esc Close]</span>
+            <button class="ribbon-btn-close" id="btn-pr-close-top" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <!-- Purchase Return Body -->
+        <div class="master-form-body purchase-voucher-body">
+          <input type="hidden" id="pr-ws-orig-vch-id" value="" />
+
+          <!-- Return Header Details -->
+          <div class="voucher-top-bar" style="background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 4px; padding: 10px; margin-bottom: 8px;">
+            <div class="vch-meta-row" style="display: flex; gap: 12px; margin-bottom: 8px; flex-wrap: wrap;">
+              <div class="meta-item">
+                <span class="meta-label">Series:</span>
+                <input type="text" id="pr-ws-series" value="Main" class="input-meta-compact" style="width: 80px;" readonly />
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Return Date:</span>
+                <input type="date" id="pr-ws-date" class="input-meta-compact" />
+              </div>
+              <div class="meta-item vch-number-highlight">
+                <span class="meta-label">Debit Note No:</span>
+                <input type="text" id="pr-ws-vch-no" class="input-vch-no" value="Auto (Dr. Note)" style="font-weight: 800; color: #9333ea; width: 130px;" readonly />
+              </div>
+              <div class="meta-item" style="flex: 1; min-width: 200px;">
+                <span class="meta-label" style="font-weight: 700; color: #7e22ce;">Original Supplier Bill No:</span>
+                <input type="text" id="pr-ws-orig-bill" placeholder="e.g. SUP/2026/0142" style="border: 1px solid #d8b4fe; padding: 4px 8px; font-weight: 600; width: 100%; border-radius: 3px;" />
+              </div>
+            </div>
+
+            <div class="vch-meta-row" style="display: flex; gap: 12px; margin-bottom: 8px; align-items: center; flex-wrap: wrap;">
+              <div class="meta-item" style="flex: 2; min-width: 280px;">
+                <span class="meta-label" style="font-weight: 700;">Supplier: *</span>
+                <select id="pr-ws-supplier-select" class="select-box" style="width: 100%; height: 32px; font-weight: 600;">
+                  <option value="">-- Choose Supplier --</option>
+                </select>
+              </div>
+              <div class="meta-item flex-full" style="flex: 3; min-width: 320px;">
+                <span class="meta-label">Return Reason / Remarks:</span>
+                <input type="text" id="pr-ws-reason" placeholder="e.g. Defective materials, excess delivery, wrong specification..." style="width: 100%; padding: 4px 8px; height: 32px; border: 1px solid #cbd5e1; border-radius: 3px;" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Items Grid Table -->
+          <div class="voucher-grid-panel" style="flex: 1; overflow-y: auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 4px; margin-bottom: 8px;">
+            <div class="vch-table-wrapper">
+              <table class="vch-grid-table" id="pr-ws-items-table" style="width: 100%; border-collapse: collapse;">
+                <thead>
+                  <tr style="background: #f3e8ff; color: #7e22ce; font-size: 11px; text-transform: uppercase;">
+                    <th style="width: 35px; text-align: center; padding: 6px;">#</th>
+                    <th style="text-align: left; padding: 6px;">Product / Item</th>
+                    <th style="width: 100px; text-align: right; padding: 6px;">Return Qty *</th>
+                    <th style="width: 110px; text-align: right; padding: 6px;">Rate (₹) *</th>
+                    <th style="width: 80px; text-align: right; padding: 6px;">Tax %</th>
+                    <th style="width: 110px; text-align: right; padding: 6px;">Taxable (₹)</th>
+                    <th style="width: 100px; text-align: right; padding: 6px;">GST (₹)</th>
+                    <th style="width: 120px; text-align: right; padding: 6px;">Net Total (₹)</th>
+                    <th style="width: 50px; text-align: center; padding: 6px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="pr-ws-items-tbody">
+                  <!-- Dynamically populated rows -->
+                </tbody>
+              </table>
+            </div>
+            <div style="padding: 8px 12px; background: #faf5ff; border-top: 1px dashed #d8b4fe; display: flex; justify-content: space-between; align-items: center;">
+              <button type="button" class="btn-classic" id="btn-pr-add-row" style="background: #ffffff; border: 1px solid #c084fc; color: #7e22ce; font-weight: 700;">+ Add Return Line Item</button>
+              <span style="font-size: 11px; color: #64748b;">Select supplier product from catalogue or enter item name, purchase rate, and return quantity.</span>
+            </div>
+          </div>
+
+          <!-- Bottom Summary & Action Ribbon -->
+          <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+            <div style="display: flex; gap: 16px; font-size: 12px; align-items: center;">
+              <div>Items: <strong id="pr-summary-items-count">0</strong></div>
+              <div>Qty: <strong id="pr-summary-total-qty">0.00</strong></div>
+              <div>Taxable: <strong id="pr-summary-taxable">₹ 0.00</strong></div>
+              <div>CGST: <strong id="pr-summary-cgst">₹ 0.00</strong></div>
+              <div>SGST: <strong id="pr-summary-sgst">₹ 0.00</strong></div>
+              <div style="font-size: 15px; color: #9333ea; font-weight: 800; padding: 2px 8px; background: #faf5ff; border-radius: 4px; border: 1px solid #e9d5ff;">
+                Debit Total: <span id="pr-summary-grand-total">₹ 0.00</span>
+              </div>
+            </div>
+
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button type="button" class="btn-classic" id="btn-pr-clear" style="padding: 6px 14px;">Clear</button>
+              <button type="button" class="btn-classic" id="btn-pr-close-bottom" style="padding: 6px 14px;">Close (Esc)</button>
+              <button type="button" class="btn-classic primary-action-btn" id="btn-pr-submit" style="background: #9333ea; border-color: #7e22ce; font-weight: 800; padding: 6px 22px;">
+                💾 Post Purchase Return (Debit Note)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-hotkey-bar">
+          <span>[ Esc - Close ]</span>
+          <span>[ F2 - Post Purchase Return ]</span>
+          <span>[ F4 - Add Line Item ]</span>
+        </div>
+      </section>
+
+      <!-- =========================================================
            VIEW 8: PURCHASE VOUCHER ENTRY (PUR)
       ========================================================== -->
       <section class="screen-view erp-form-screen" id="view-purchase-entry">
@@ -2107,12 +2425,24 @@
                   <option value="GODOWN-01">Godown 1 (Bulk Storage)</option>
                 </select>
               </div>
-              <div class="meta-item" style="min-width: 140px;">
+              <div class="meta-item" id="pur-purchase-type-group" style="min-width: 150px;">
+                <span class="meta-label">Purchase Type:</span>
+                <select id="pur-purchase-type" class="select-box" style="width: 100%; height: 32px;">
+                  <option value="GST Purchase" selected>GST Purchase</option>
+                  <option value="Non-GST">Non-GST / Exempt</option>
+                </select>
+              </div>
+              <div class="meta-item" style="min-width: 150px;">
                 <span class="meta-label">Payment Mode:</span>
                 <select id="pur-payment-mode" class="select-box" style="width: 100%; height: 32px;">
                   <option value="CREDIT">Credit (Accounts Payable)</option>
                   <option value="CASH">Cash</option>
                   <option value="BANK">Bank Transfer / NEFT</option>
+                  <option value="UPI" class="pur-pm-trad-only">UPI</option>
+                  <option value="CARD" class="pur-pm-trad-only">Card</option>
+                  <option value="NEFT" class="pur-pm-trad-only">NEFT</option>
+                  <option value="RTGS" class="pur-pm-trad-only">RTGS</option>
+                  <option value="CHEQUE" class="pur-pm-trad-only">Cheque</option>
                 </select>
               </div>
             </div>
@@ -2324,6 +2654,178 @@
               <span>Total Paid: <strong id="pur-register-total-paid" style="color: #16a34a;">₹ 0.00</strong></span>
               <span>Total Balance: <strong id="pur-register-total-bal" style="color: #dc2626;">₹ 0.00</strong></span>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =========================================================
+           VIEW: SALES QUOTATION ENTRY & LIST (SEPARATE MODULE)
+      ========================================================== -->
+      <section class="screen-view erp-form-screen" id="view-quotation-entry">
+        <div class="form-screen-ribbon" style="background: #0f766e;">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-qtn-entry-back" title="Back to Dashboard">&larr; Dashboard</button>
+            <span class="screen-badge-title" id="qtn-screen-title" style="background: #115e59;">New Sales Quotation</span>
+          </div>
+          <div class="ribbon-right">
+            <span class="key-hint">Commercial Estimate &bull; No Stock / GL Effect</span>
+            <button class="ribbon-btn-close" id="btn-qtn-entry-close" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <div class="master-form-body">
+          <input type="hidden" id="qtn-edit-id" value="" />
+          <div class="voucher-top-bar" style="background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 4px; padding: 10px; margin-bottom: 8px;">
+            <div class="vch-meta-row" style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <div class="meta-item">
+                <span class="meta-label">Quote No.</span>
+                <input type="text" id="qtn-number" class="input-vch-no" value="QTN-000001" readonly style="width: 120px; font-weight: 800; color: #0f766e;" />
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Quote Date</span>
+                <input type="date" id="qtn-date" class="input-meta-compact" />
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Valid Until</span>
+                <input type="date" id="qtn-valid-until" class="input-meta-compact" />
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Sale / Tax Type</span>
+                <select id="qtn-sale-type" class="select-box">
+                  <option value="L/GST-18%">L/GST-18%</option>
+                  <option value="L/GST-12%">L/GST-12%</option>
+                  <option value="L/GST-5%">L/GST-5%</option>
+                  <option value="L/GST-28%">L/GST-28%</option>
+                  <option value="I/GST-18%">I/GST-18%</option>
+                  <option value="Exempt">Exempt / Zero</option>
+                  <option value="Non-GST">Non-GST</option>
+                </select>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Payment Terms</span>
+                <select id="qtn-payment-terms" class="select-box">
+                  <option value="CASH">Cash</option>
+                  <option value="BANK">Bank / UPI</option>
+                  <option value="CREDIT">Credit</option>
+                </select>
+              </div>
+            </div>
+            <div class="vch-meta-row" style="display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap;">
+              <div class="meta-item" style="flex: 2; min-width: 240px;">
+                <span class="meta-label">Customer</span>
+                <select id="qtn-customer-select" class="select-box" style="width: 100%;">
+                  <option value="">CASH / Walk-In Customer</option>
+                </select>
+              </div>
+              <div class="meta-item" style="flex: 2; min-width: 220px;">
+                <span class="meta-label">Notes / Terms</span>
+                <input type="text" id="qtn-narration" placeholder="Quotation validity terms or remarks..." style="width: 100%;" />
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px; background: #fff; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 4px;">
+            <span style="font-size: 11px; font-weight: 700; color: #0f766e;">Add Product:</span>
+            <select id="qtn-add-item-select" class="select-box" style="flex: 2;">
+              <option value="">-- Select Product from Traditional Catalogue --</option>
+            </select>
+            <input type="number" id="qtn-add-qty" value="1" min="0.001" step="1" style="width: 75px;" placeholder="Qty" />
+            <input type="number" id="qtn-add-rate" value="0.00" min="0" step="0.01" style="width: 95px;" placeholder="Rate" />
+            <input type="number" id="qtn-add-disc" value="0" min="0" max="100" step="0.1" style="width: 70px;" placeholder="Disc %" />
+            <button type="button" class="btn-classic primary-action-btn" id="btn-qtn-add-line">+ Add Line</button>
+          </div>
+
+          <div class="table-container" style="height: 230px; background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; overflow-y: auto;">
+            <table class="companies-table" id="qtn-items-table">
+              <thead>
+                <tr>
+                  <th style="width: 40px;">#</th>
+                  <th>Item</th>
+                  <th style="width: 70px;">Unit</th>
+                  <th style="width: 80px; text-align: right;">Qty</th>
+                  <th style="width: 100px; text-align: right;">Quoted Rate (₹)</th>
+                  <th style="width: 75px; text-align: right;">Disc %</th>
+                  <th style="width: 110px; text-align: right;">Taxable (₹)</th>
+                  <th style="width: 70px; text-align: center;">Action</th>
+                </tr>
+              </thead>
+              <tbody id="qtn-items-tbody"></tbody>
+            </table>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1px solid #cbd5e1; padding: 8px 14px; border-radius: 4px; margin-top: 8px;">
+            <div style="font-size: 12px; color: #334155;">
+              Taxable: <strong id="qtn-sum-taxable">0.00</strong> |
+              CGST: <strong id="qtn-sum-cgst">0.00</strong> |
+              SGST: <strong id="qtn-sum-sgst">0.00</strong> |
+              IGST: <strong id="qtn-sum-igst">0.00</strong> |
+              Round Off: <strong id="qtn-sum-round">0.00</strong>
+            </div>
+            <div style="font-size: 16px; font-weight: 800; color: #0f766e;">
+              Quote Total: <span id="qtn-grand-total">₹ 0.00</span>
+            </div>
+          </div>
+
+          <div class="master-bottom-bar" style="margin-top: 8px; display: flex; justify-content: space-between;">
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn-classic" id="btn-qtn-open-list">Quotations List</button>
+              <button type="button" class="btn-classic" id="btn-qtn-reset">Reset</button>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn-classic" id="btn-qtn-save-draft">Save Draft</button>
+              <button type="button" class="btn-classic primary-action-btn" id="btn-qtn-save-send" style="background: #0f766e; border-color: #115e59;">Save &amp; Mark Sent</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen-view erp-form-screen" id="view-quotation-list">
+        <div class="form-screen-ribbon" style="background: #0f766e;">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-qtn-list-back" title="Back to Dashboard">&larr; Dashboard</button>
+          </div>
+          <div class="ribbon-center">
+            <span class="screen-badge-title" style="background: #115e59;">Sales Quotations Register</span>
+          </div>
+          <div class="ribbon-right">
+            <button class="ribbon-btn-close" id="btn-qtn-list-close" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <div class="master-form-body">
+          <div class="items-list-filter-bar" style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+            <div class="items-search-box" style="flex: 2;">
+              <input type="text" id="qtn-list-search" class="items-search-input" placeholder="Search Quotation No or Customer..." autocomplete="off" />
+            </div>
+            <select id="qtn-list-status" class="select-box" style="width: 150px;">
+              <option value="">All Statuses</option>
+              <option value="DRAFT">DRAFT</option>
+              <option value="SENT">SENT</option>
+              <option value="ACCEPTED">ACCEPTED</option>
+              <option value="REJECTED">REJECTED</option>
+              <option value="EXPIRED">EXPIRED</option>
+              <option value="CONVERTED">CONVERTED</option>
+            </select>
+            <button type="button" class="btn-classic primary-action-btn" id="btn-qtn-new">+ New Quotation</button>
+            <button type="button" class="btn-classic" id="btn-qtn-list-refresh">Refresh</button>
+          </div>
+
+          <div class="table-container full-height" style="height: calc(100% - 95px); background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; overflow-y: auto;">
+            <table class="companies-table" id="qtn-list-table">
+              <thead>
+                <tr>
+                  <th>Quote No.</th>
+                  <th>Date</th>
+                  <th>Valid Until</th>
+                  <th>Customer</th>
+                  <th>Status</th>
+                  <th style="text-align: right;">Total (₹)</th>
+                  <th>Linked Invoice</th>
+                  <th style="text-align: center;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="qtn-list-tbody"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -3012,17 +3514,50 @@
             <div style="display: flex; gap: 24px; font-size: 13px;">
               <span>Net Ledger AP: <strong id="pmt-disp-ledger-ap" style="color: #b91c1c;">₹ 0.00</strong></span>
               <span>Unallocated Advances: <strong id="pmt-disp-advances" style="color: #047857;">₹ 0.00</strong></span>
+              <span>Unpaid Bills: <strong id="pmt-disp-unpaid-count" style="color: #1e3a8a;">0</strong></span>
             </div>
           </div>
 
-          <!-- Payment Amount Strip -->
+          <!-- Payment Amount & Auto Allocation Strip -->
           <div style="background: #ffffff; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 4px; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
             <div style="display: flex; align-items: center; gap: 10px;">
               <label for="pmt-total-amount" style="font-size: 14px; font-weight: 800; color: #1e293b;">Total Amount Disbursed (₹):</label>
               <input type="number" id="pmt-total-amount" step="0.01" min="0.01" placeholder="0.00" style="font-size: 16px; font-weight: 800; padding: 4px 10px; width: 160px; border: 2px solid #ef4444; border-radius: 4px; text-align: right;" />
             </div>
-            <div style="font-size: 12px; color: #64748b; background: #eff6ff; padding: 6px 12px; border-radius: 4px; border: 1px solid #bfdbfe;">
-              ℹ️ Purchase module integration pending (Friend 2). On-account / Advance supplier disbursements are fully active.
+            <div style="display: flex; gap: 8px;">
+              <button type="button" class="btn-classic" id="btn-pmt-auto-allocate" style="font-weight: 600;">⚡ Auto-Allocate (FIFO)</button>
+              <button type="button" class="btn-classic" id="btn-pmt-clear-allocate" style="color: #dc2626;">Clear Allocations</button>
+            </div>
+          </div>
+
+          <!-- Purchase Bills Allocation Grid -->
+          <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; display: flex; flex-direction: column; min-height: 180px;">
+            <div style="background: #f1f5f9; padding: 8px 12px; font-weight: 700; font-size: 12px; color: #334155; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between;">
+              <span>PURCHASE BILLS ALLOCATION SCHEDULE</span>
+              <span style="font-weight: 400; color: #64748b;">(Allocate disbursement to specific unpaid purchase bills or leave unallocated as Advance)</span>
+            </div>
+            <div class="table-container" style="max-height: 240px; overflow-y: auto;">
+              <table class="companies-table" id="pmt-bills-table">
+                <thead>
+                  <tr style="background: #1e293b; color: #ffffff;">
+                    <th style="width: 40px; text-align: center;">#</th>
+                    <th style="width: 130px;">Voucher No</th>
+                    <th style="width: 130px;">Supplier Bill No</th>
+                    <th style="width: 100px;">Date</th>
+                    <th style="width: 120px; text-align: right;">Bill Total (₹)</th>
+                    <th style="width: 120px; text-align: right;">Current Due (₹)</th>
+                    <th style="width: 130px; text-align: right;">Allocate (₹)</th>
+                    <th style="width: 110px; text-align: right;">Discount (₹)</th>
+                    <th style="width: 120px; text-align: right;">Balance After (₹)</th>
+                  </tr>
+                </thead>
+                <tbody id="pmt-bills-tbody">
+                  <!-- Populated dynamically -->
+                </tbody>
+              </table>
+              <div id="pmt-bills-empty" class="empty-table-msg" style="padding: 20px; text-align: center; color: #64748b;">
+                Select a supplier with unpaid purchase bills or enter an on-account advance disbursement.
+              </div>
             </div>
           </div>
 
@@ -3030,6 +3565,8 @@
           <div class="master-bottom-bar" style="background: #ffffff; padding: 12px; border-radius: 4px; border: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
             <div style="display: flex; gap: 20px; font-size: 13px; font-weight: 700;">
               <span>Total Disbursed: <strong id="pmt-sum-total" style="color: #b91c1c;">₹ 0.00</strong></span>
+              <span>Allocated to Bills: <strong id="pmt-sum-allocated" style="color: #15803d;">₹ 0.00</strong></span>
+              <span>Discounts Received: <strong id="pmt-sum-discount" style="color: #b45309;">₹ 0.00</strong></span>
               <span>On-Account / Advance: <strong id="pmt-sum-advance" style="color: #7c3aed;">₹ 0.00</strong></span>
             </div>
             <div style="display: flex; gap: 10px;">
@@ -3129,18 +3666,55 @@
         </div>
 
         <div class="master-form-body" style="display: flex; flex-direction: column; gap: 8px;">
+          <!-- AR Ageing Metrics Strip -->
+          <div id="cust-out-ageing-metrics" style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 4px;">
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase;">Total Receivables</div>
+              <div id="ar-metric-total" style="font-size: 16px; font-weight: 800; color: #1e3a8a;">₹ 0.00</div>
+            </div>
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase;">Current (≤ 0d)</div>
+              <div id="ar-metric-current" style="font-size: 16px; font-weight: 800; color: #15803d;">₹ 0.00</div>
+            </div>
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase;">1–30 Days</div>
+              <div id="ar-metric-1-30" style="font-size: 16px; font-weight: 800; color: #d97706;">₹ 0.00</div>
+            </div>
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase;">31–60 Days</div>
+              <div id="ar-metric-31-60" style="font-size: 16px; font-weight: 800; color: #ea580c;">₹ 0.00</div>
+            </div>
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase;">61–90 Days</div>
+              <div id="ar-metric-61-90" style="font-size: 16px; font-weight: 800; color: #dc2626;">₹ 0.00</div>
+            </div>
+            <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+              <div style="font-size: 11px; font-weight: 600; color: #991b1b; text-transform: uppercase;">Over 90 Days</div>
+              <div id="ar-metric-over-90" style="font-size: 16px; font-weight: 800; color: #991b1b;">₹ 0.00</div>
+            </div>
+          </div>
+
           <!-- Filter Bar -->
           <div class="items-list-filter-bar" style="display: flex; gap: 10px; align-items: center; background: #ffffff; padding: 10px 14px; border-radius: 4px; border: 1px solid #cbd5e1; flex-wrap: wrap;">
-            <input type="text" id="cust-out-search" placeholder="Search customer by name, code, phone, GSTIN..." class="input-meta-compact" style="min-width: 280px;" />
+            <select id="cust-out-view-mode" class="input-meta-compact" style="font-weight: 700; background: #f8fafc;">
+              <option value="customer">Customer-wise AR</option>
+              <option value="invoice">Invoice-wise Ageing</option>
+              <option value="overdue">Overdue Invoices Only</option>
+              <option value="controls">AR Financial Controls & Exceptions</option>
+            </select>
+            <input type="text" id="cust-out-search" placeholder="Search customer or invoice..." class="input-meta-compact" style="min-width: 240px; flex: 1;" />
             <label style="font-size: 12px; font-weight: 600;">As of Date:</label>
             <input type="date" id="cust-out-as-of-date" class="input-meta-compact" />
+            <label style="font-size: 12px; font-weight: 600;">Credit Days:</label>
+            <input type="number" id="cust-out-credit-days" value="0" min="0" max="365" class="input-meta-compact" style="width: 70px;" />
             <button type="button" class="btn-classic" id="btn-cust-out-refresh">Refresh Outstandings</button>
+            <button type="button" class="btn-classic" id="btn-cust-out-open-collections" style="background: #eff6ff; color: #1e40af; border-color: #bfdbfe; font-weight: 700;">Collections &amp; Follow-up</button>
           </div>
 
           <!-- Table Container -->
           <div class="table-container full-height" style="flex: 1; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; overflow-y: auto;">
             <table class="companies-table" id="cust-out-table">
-              <thead>
+              <thead id="cust-out-thead">
                 <tr style="background: #1e3a8a; color: #ffffff;">
                   <th style="width: 40px; text-align: center;">#</th>
                   <th style="width: 100px;">Code</th>
@@ -3168,6 +3742,308 @@
             <span id="cust-out-count" style="font-size: 12px; font-weight: 700; color: #334155;">Total Customers: 0</span>
             <div style="font-size: 14px; font-weight: 800;">
               Total Accounts Receivable: <strong id="cust-out-total-sum" style="color: #b91c1c;">₹ 0.00</strong>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =========================================================
+           PHASE 2F.2C-4.8 B4: COLLECTIONS MANAGEMENT & FOLLOW-UP
+      ========================================================== -->
+      <section class="screen-view erp-form-screen" id="view-collections">
+        <div class="form-screen-ribbon">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-collections-back" title="Back to Dashboard">&larr; Dashboard</button>
+          </div>
+          <div class="ribbon-center">
+            <span class="screen-badge-title">Collections &amp; Receivables Follow-up</span>
+          </div>
+          <div class="ribbon-right">
+            <span class="key-hint">[Esc Close]</span>
+            <button class="ribbon-btn-close" id="btn-collections-close" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <div class="master-form-body" style="display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-width: 0;">
+          <!-- Read-only RBAC Banner (visible for Cashier / non-manager roles) -->
+          <div id="col-readonly-role-banner" class="col-banner" style="display: none; background: #fffbeb; border-color: #fde68a; color: #92400e; justify-content: space-between; align-items: center;">
+            <span><strong>Read-Only Mode:</strong> Operational follow-up actions, promises, reconciliation, and case reassignment require Manager, Store Manager, or Administrator authorization.</span>
+          </div>
+
+          <div id="col-workspace-error-banner" class="col-banner" style="display: none;"></div>
+
+          <!-- KPI Summary Strip -->
+          <div class="col-kpi-grid" id="col-kpi-strip">
+            <div class="col-kpi-card">
+              <div class="col-kpi-label">Total Overdue AR</div>
+              <div class="col-kpi-value" id="col-kpi-overdue-amt" style="color: #b91c1c;">₹ 0.00</div>
+              <div class="col-kpi-sub" id="col-kpi-overdue-custs">0 overdue customers</div>
+            </div>
+            <div class="col-kpi-card">
+              <div class="col-kpi-label">Follow-ups Due Today</div>
+              <div class="col-kpi-value" id="col-kpi-fu-due" style="color: #d97706;">0</div>
+              <div class="col-kpi-sub" id="col-kpi-fu-overdue">0 overdue follow-ups</div>
+            </div>
+            <div class="col-kpi-card">
+              <div class="col-kpi-label">Pending Promises</div>
+              <div class="col-kpi-value" id="col-kpi-pending-ptp" style="color: #1e40af;">₹ 0.00</div>
+              <div class="col-kpi-sub" id="col-kpi-pending-cnt">0 active commitments</div>
+            </div>
+            <div class="col-kpi-card" style="background: #fef2f2; border-color: #fecaca;">
+              <div class="col-kpi-label" style="color: #991b1b;">Broken Promises</div>
+              <div class="col-kpi-value" id="col-kpi-broken-ptp" style="color: #991b1b;">₹ 0.00</div>
+              <div class="col-kpi-sub" id="col-kpi-broken-cnt" style="color: #7f1d1d;">0 broken commitments</div>
+            </div>
+            <div class="col-kpi-card" style="background: #f0fdf4; border-color: #bbf7d0;">
+              <div class="col-kpi-label" style="color: #166534;">Kept Promises</div>
+              <div class="col-kpi-value" id="col-kpi-kept-ptp" style="color: #166534;">₹ 0.00</div>
+              <div class="col-kpi-sub" id="col-kpi-kept-rate" style="color: #15803d;">0 kept (0% rate)</div>
+            </div>
+          </div>
+
+          <!-- Top Tab & Controls Bar -->
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #ffffff; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 4px;">
+            <div class="col-tabs-bar" style="border-bottom: none; padding-bottom: 0;">
+              <button type="button" class="btn-classic col-tab-btn active" data-col-tab="worklist">Collections Worklist</button>
+              <button type="button" class="btn-classic col-tab-btn" data-col-tab="followups">Follow-ups Manager</button>
+              <button type="button" class="btn-classic col-tab-btn" data-col-tab="promises">Broken Promises &amp; Sync</button>
+              <button type="button" class="btn-classic col-tab-btn" data-col-tab="customer">Customer Collections View</button>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <label for="col-as-of-date" style="font-size: 12px; font-weight: 600;">As of Date:</label>
+              <input type="date" id="col-as-of-date" class="input-meta-compact" />
+              <button type="button" class="btn-classic" id="btn-col-refresh">Refresh</button>
+            </div>
+          </div>
+
+          <!-- TAB 1: COLLECTIONS WORKLIST -->
+          <div id="col-panel-worklist" style="display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0;">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: #ffffff; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 4px;">
+              <div id="col-queue-filter-bar" style="display: flex; gap: 6px; flex-wrap: wrap; flex: 1;"></div>
+              <input type="text" id="col-worklist-search" class="input-meta-compact" placeholder="Search customer, invoice, or staff..." style="min-width: 210px;" />
+              <select id="col-page-size" class="input-meta-compact" title="Page Size">
+                <option value="10">10 / page</option>
+                <option value="20" selected>20 / page</option>
+                <option value="50">50 / page</option>
+              </select>
+            </div>
+
+            <div class="table-container full-height" style="flex: 1; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; overflow: auto; min-height: 240px;">
+              <table class="companies-table" id="col-worklist-table">
+                <thead>
+                  <tr style="background: #1e3a8a; color: #ffffff;">
+                    <th style="width: 40px; text-align: center;">#</th>
+                    <th style="min-width: 190px;">Customer &amp; Risk</th>
+                    <th style="min-width: 140px;">Overdue Invoices</th>
+                    <th style="width: 130px; text-align: right;">Overdue Balance</th>
+                    <th style="width: 120px; text-align: center;">Follow-up</th>
+                    <th style="min-width: 140px;">Last Activity</th>
+                    <th style="min-width: 145px;">Promise Status</th>
+                    <th style="width: 110px;">Assigned To</th>
+                    <th style="width: 165px; text-align: center;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="col-worklist-tbody"></tbody>
+              </table>
+              <div id="col-worklist-empty" class="empty-table-msg" style="display: none; padding: 24px; text-align: center; color: #64748b;">
+                No collections records found.
+              </div>
+            </div>
+
+            <div class="master-bottom-bar" style="background: #ffffff; padding: 8px 14px; border-radius: 4px; border: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+              <span id="col-pagination-info" style="font-size: 12px; font-weight: 700; color: #334155;">Showing 0–0 of 0 records</span>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn-classic btn-sm" id="btn-col-prev-page">&larr; Previous</button>
+                <button type="button" class="btn-classic btn-sm" id="btn-col-next-page">Next &rarr;</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: FOLLOW-UPS MANAGER -->
+          <div id="col-panel-followups" style="display: none; flex-direction: column; gap: 8px; flex: 1; min-height: 0;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #ffffff; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 4px;">
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn-classic col-fu-mode-btn active" data-col-fu-mode="DUE_TODAY">Due Today</button>
+                <button type="button" class="btn-classic col-fu-mode-btn" data-col-fu-mode="OVERDUE">Overdue Follow-ups</button>
+              </div>
+              <label style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="col-fu-mine-only" /> My Assigned Follow-ups Only
+              </label>
+            </div>
+            <div class="table-container full-height" style="flex: 1; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; overflow: auto; min-height: 240px;">
+              <table class="companies-table" id="col-followups-table">
+                <thead>
+                  <tr style="background: #1e3a8a; color: #ffffff;">
+                    <th style="width: 150px;">Follow-up Date</th>
+                    <th style="min-width: 180px;">Customer</th>
+                    <th style="width: 130px;">Invoice Ref</th>
+                    <th style="width: 150px;">Type / Outcome</th>
+                    <th style="min-width: 200px;">Notes</th>
+                    <th style="width: 120px;">Assigned Staff</th>
+                    <th style="width: 140px; text-align: center;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="col-followups-tbody"></tbody>
+              </table>
+              <div id="col-followups-empty" class="empty-table-msg" style="display: none; padding: 24px; text-align: center; color: #64748b;">
+                No scheduled follow-ups found.
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: BROKEN PROMISES & RECEIPT SYNC -->
+          <div id="col-panel-promises" style="display: none; flex-direction: column; gap: 8px; flex: 1; min-height: 0;">
+            <div id="col-promises-status-banner" class="col-banner" style="display: none;"></div>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #ffffff; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 4px;">
+              <div style="font-size: 12px; color: #334155;">
+                <strong>Expired Commitment Inspection:</strong> Below are <code>PENDING</code> promises whose target date has passed without a reconciled posted receipt.
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn-classic col-mutation-only" id="btn-col-sync-receipts" style="font-weight: 700;">Sync Posted Receipts</button>
+                <button type="button" class="btn-save-primary col-mutation-only" id="btn-col-evaluate-broken" style="background: #b91c1c;">Evaluate &amp; Mark Broken Promises</button>
+              </div>
+            </div>
+            <div class="table-container full-height" style="flex: 1; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; overflow: auto; min-height: 240px;">
+              <table class="companies-table" id="col-broken-table">
+                <thead>
+                  <tr style="background: #7f1d1d; color: #ffffff;">
+                    <th style="min-width: 180px;">Customer</th>
+                    <th style="width: 140px;">Invoice Ref</th>
+                    <th style="width: 110px;">Promise Date</th>
+                    <th style="width: 110px; text-align: center;">Overdue</th>
+                    <th style="width: 130px; text-align: right;">Promised Amount</th>
+                    <th style="width: 120px;">Assigned To</th>
+                    <th style="width: 150px; text-align: center;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="col-broken-preview-tbody"></tbody>
+              </table>
+              <div id="col-broken-empty" class="empty-table-msg" style="display: none; padding: 24px; text-align: center; color: #64748b;">
+                No unflagged expired commitments detected.
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: CUSTOMER COLLECTIONS VIEW -->
+          <div id="col-panel-customer" style="display: none; flex-direction: column; gap: 10px; flex: 1; min-height: 0;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #ffffff; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 4px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn-classic btn-sm" id="btn-col-cust-back-worklist">&larr; Worklist</button>
+                <select id="col-customer-picker" class="select-box" style="min-width: 240px;">
+                  <option value="">-- Select Customer to Inspect --</option>
+                </select>
+                <strong id="col-cust-title" style="color: #1e3a8a; font-size: 14px;">Select a Customer</strong>
+                <span id="col-cust-risk-badge"></span>
+              </div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn-save-primary btn-sm col-mutation-only" id="btn-col-cust-log-activity">+ Log Activity</button>
+                <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-cust-create-ptp" style="font-weight: 700;">+ Create Promise</button>
+                <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-cust-reassign">Reassign Case</button>
+                <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-cust-sync">Sync Receipts</button>
+                <button type="button" class="btn-classic btn-sm" id="btn-col-cust-receive" style="background: #15803d; color: #fff; font-weight: 700;">Receive Payment</button>
+              </div>
+            </div>
+
+            <div id="col-customer-error-banner" class="col-banner" style="display: none;"></div>
+
+            <div id="col-customer-placeholder" style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 36px; text-align: center; color: #64748b;">
+              Select a customer from the picker above or click <strong>Manage</strong> on any worklist row to inspect receivables, promises, and follow-up history.
+            </div>
+
+            <div id="col-customer-content" style="display: none; flex-direction: column; gap: 10px;">
+              <div class="col-cust-summary-grid">
+                <div class="col-kpi-card">
+                  <div class="col-kpi-label">Net Ledger AR</div>
+                  <div class="col-kpi-value" id="col-cust-net-ar" style="color: #b91c1c;">₹ 0.00</div>
+                </div>
+                <div class="col-kpi-card">
+                  <div class="col-kpi-label">Unpaid Invoices Total</div>
+                  <div class="col-kpi-value" id="col-cust-unpaid-inv">₹ 0.00</div>
+                </div>
+                <div class="col-kpi-card">
+                  <div class="col-kpi-label">Unallocated Advances</div>
+                  <div class="col-kpi-value" id="col-cust-advances" style="color: #15803d;">₹ 0.00</div>
+                </div>
+                <div class="col-kpi-card">
+                  <div class="col-kpi-label">Credit Limit</div>
+                  <div class="col-kpi-value" id="col-cust-credit-limit">Not Set</div>
+                </div>
+                <div class="col-kpi-card">
+                  <div class="col-kpi-label">Available Credit</div>
+                  <div class="col-kpi-value" id="col-cust-avail-credit">Unlimited</div>
+                </div>
+              </div>
+
+              <!-- Customer Outstanding Invoices -->
+              <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px;">
+                <div style="background: #f1f5f9; padding: 6px 12px; font-weight: 700; font-size: 12px; color: #1e293b; border-bottom: 1px solid #cbd5e1;">
+                  OUTSTANDING INVOICES &amp; AGEING (AUTHORITATIVE AR)
+                </div>
+                <div class="table-container" style="max-height: 200px; overflow: auto;">
+                  <table class="companies-table" id="col-cust-invoices-table">
+                    <thead>
+                      <tr style="background: #334155; color: #ffffff;">
+                        <th>Invoice #</th>
+                        <th>Date</th>
+                        <th>Due Date</th>
+                        <th style="text-align: right;">Total (₹)</th>
+                        <th style="text-align: right;">Outstanding (₹)</th>
+                        <th style="text-align: center;">Overdue</th>
+                        <th style="text-align: center;">Bucket</th>
+                        <th style="text-align: center;">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="col-cust-invoices-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Customer Promises -->
+              <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px;">
+                <div style="background: #f1f5f9; padding: 6px 12px; font-weight: 700; font-size: 12px; color: #1e293b; border-bottom: 1px solid #cbd5e1;">
+                  PROMISES TO PAY &amp; COMMITMENT HISTORY
+                </div>
+                <div class="table-container" style="max-height: 200px; overflow: auto;">
+                  <table class="companies-table" id="col-cust-promises-table">
+                    <thead>
+                      <tr style="background: #334155; color: #ffffff;">
+                        <th>Promise Date</th>
+                        <th style="text-align: right;">Amount (₹)</th>
+                        <th style="text-align: center;">Status</th>
+                        <th>Scope / Invoice(s)</th>
+                        <th>Assigned To</th>
+                        <th>Notes / Audit</th>
+                        <th style="text-align: center;">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="col-cust-promises-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Customer Activities -->
+              <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px;">
+                <div style="background: #f1f5f9; padding: 6px 12px; font-weight: 700; font-size: 12px; color: #1e293b; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center;">
+                  <span>COLLECTION ACTIVITY &amp; FOLLOW-UP LOG</span>
+                  <button type="button" class="btn-classic btn-sm" id="btn-col-cust-clear-inv-filter" style="display: none;">Show All Customer Activities</button>
+                </div>
+                <div class="table-container" style="max-height: 220px; overflow: auto;">
+                  <table class="companies-table" id="col-cust-activities-table">
+                    <thead>
+                      <tr style="background: #334155; color: #ffffff;">
+                        <th>Date</th>
+                        <th>Type / Method</th>
+                        <th>Outcome</th>
+                        <th>Invoice Ref</th>
+                        <th>Next Follow-up</th>
+                        <th>Notes</th>
+                        <th>Recorded By</th>
+                      </tr>
+                    </thead>
+                    <tbody id="col-cust-activities-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -5073,6 +5949,392 @@
         </div>
       </section>
 
+      <!-- =========================================================
+           VIEW 15: STANDALONE REPORTS DASHBOARD (PHASE 2D.4)
+      ========================================================== -->
+      <section class="screen-view erp-form-screen" id="view-reports">
+        <!-- Top Screen Ribbon -->
+        <div class="form-screen-ribbon" style="background: #1e3a8a;">
+          <div class="ribbon-left">
+            <button type="button" class="btn-ribbon-back" id="btn-reports-back-dash" title="Back to Dashboard">&larr; Dashboard</button>
+            <span class="screen-badge-title" id="reports-screen-title" style="background: #2563eb;">Reports &amp; Analytics Dashboard</span>
+          </div>
+          <div class="ribbon-right">
+            <span class="key-hint">[F5 Refresh | Esc Close]</span>
+            <button class="ribbon-btn-close" id="btn-reports-close-top" title="Close">&times;</button>
+          </div>
+        </div>
+
+        <!-- Reports Body: Split Layout -->
+        <div class="master-form-body reports-dashboard-body">
+          <!-- Left Column: Report Categories & Catalog -->
+          <div class="reports-sidebar">
+            <div class="reports-sidebar-search">
+              <input type="text" id="reports-search-input" placeholder="Search reports..." class="input-meta-compact" />
+            </div>
+
+            <div class="reports-nav-list" id="reports-nav-list">
+              <!-- Category 1: Sales & Revenue Reports -->
+              <div class="report-nav-category" data-cat="sales">
+                <div class="report-cat-header">Sales &amp; Revenue Reports</div>
+                <button type="button" class="report-nav-item active" data-report="daily_sales">
+                  <span class="report-item-title">Daily Sales Register</span>
+                  <span class="report-item-desc">Daily bill counts, taxable sales, GST &amp; revenue</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="payment_summary">
+                  <span class="report-item-title">Payment Collections</span>
+                  <span class="report-item-desc">Collections across CASH, CARD, UPI &amp; Credit</span>
+                </button>
+              </div>
+
+              <!-- Category 2: Tax & GST Reports -->
+              <div class="report-nav-category" data-cat="gst">
+                <div class="report-cat-header">Tax &amp; GST Reports</div>
+                <button type="button" class="report-nav-item" data-report="gst_summary">
+                  <span class="report-item-title">GST Tax Liability Summary</span>
+                  <span class="report-item-desc">CGST, SGST, IGST totals and taxable sales</span>
+                </button>
+              </div>
+
+              <!-- Category 3: Financial & Accounting Reports -->
+              <div class="report-nav-category" data-cat="financial">
+                <div class="report-cat-header">Financial &amp; Accounting</div>
+                <button type="button" class="report-nav-item" data-report="gross_profit">
+                  <span class="report-item-title">Gross Profit &amp; Margin</span>
+                  <span class="report-item-desc">Gross margin based on sales &amp; cost of goods</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="day_book">
+                  <span class="report-item-title">Financial Day Book</span>
+                  <span class="report-item-desc">Chronological register of transactions by date</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="trial_balance">
+                  <span class="report-item-title">Trial Balance (Double-Entry)</span>
+                  <span class="report-item-desc">General ledger balanced debit &amp; credit totals</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="cust_outstanding">
+                  <span class="report-item-title">Accounts Receivable (Debtors)</span>
+                  <span class="report-item-desc">Customer outstanding balances &amp; credit limits</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="supp_outstanding">
+                  <span class="report-item-title">Accounts Payable (Creditors)</span>
+                  <span class="report-item-desc">Supplier outstanding payables &amp; bills</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="reconciliation">
+                  <span class="report-item-title">Financial Reconciliation Status</span>
+                  <span class="report-item-desc">Double-entry audit &amp; subledger balance verification</span>
+                </button>
+              </div>
+
+              <!-- Category 4: Inventory & Stock Reports -->
+              <div class="report-nav-category" data-cat="stock">
+                <div class="report-cat-header">Inventory &amp; Stock Reports</div>
+                <button type="button" class="report-nav-item" data-report="low_stock">
+                  <span class="report-item-title">Low-Stock Warnings &amp; Reorder</span>
+                  <span class="report-item-desc">Items at or below reorder threshold</span>
+                </button>
+                <button type="button" class="report-nav-item" data-report="stock_valuation">
+                  <span class="report-item-title">Stock Valuation (WAC / Cost)</span>
+                  <span class="report-item-desc">Closing inventory valuation across catalogue</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Report Display & Filter Area -->
+          <div class="reports-viewer-panel">
+            <!-- Toolbar & Filter Bar -->
+            <div class="report-toolbar" id="report-toolbar">
+              <div class="report-title-block">
+                <h3 id="current-report-title">Daily Sales Register</h3>
+                <span id="current-report-desc">Daily breakdown of billing volume, taxable value, GST collected, and net revenue.</span>
+              </div>
+
+              <!-- Filters & Actions Group -->
+              <div class="report-controls-group">
+                <!-- Date Range Filters -->
+                <div id="report-date-filters" class="report-filter-item">
+                  <label for="report-filter-from-date">From:</label>
+                  <input type="date" id="report-filter-from-date" class="input-meta-compact" />
+                  <label for="report-filter-to-date">To:</label>
+                  <input type="date" id="report-filter-to-date" class="input-meta-compact" />
+                </div>
+
+                <!-- Single As-Of Date Filter -->
+                <div id="report-single-date-filter" class="report-filter-item" style="display: none;">
+                  <label for="report-filter-as-of-date">As of Date:</label>
+                  <input type="date" id="report-filter-as-of-date" class="input-meta-compact" />
+                </div>
+
+                <!-- Quick Presets -->
+                <div class="report-filter-item" id="report-preset-filter-box">
+                  <select id="report-quick-date-preset" class="select-box">
+                    <option value="all">All Dates</option>
+                    <option value="today">Today</option>
+                    <option value="this_week">This Week</option>
+                    <option value="this_month">This Month</option>
+                    <option value="fy">FY 2026-27</option>
+                  </select>
+                </div>
+
+                <!-- Action Buttons -->
+                <button type="button" class="btn-save-primary" id="btn-report-generate" title="Refresh report from authoritative database">🔄 Refresh</button>
+                <button type="button" class="btn-action" id="btn-report-print" title="Print report or save to PDF">🖨️ Print</button>
+                <button type="button" class="btn-action" id="btn-report-export-csv" title="Download report data as CSV spreadsheet">📥 Export CSV</button>
+              </div>
+            </div>
+
+            <!-- Report Content Area -->
+            <div id="report-active-view-container" class="report-content-scroll">
+              <!-- Dynamically populated report content -->
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DATA IMPORT & MIGRATION CENTRE -->
+      <section id="view-data-migration-centre" class="screen mig-workspace" style="display:none;padding:16px;overflow-y:auto;">
+        <div class="mig-header-bar">
+          <div>
+            <h2 style="margin:0;font-size:18px;color:#0f172a;">Data Import &amp; Migration Centre</h2>
+            <p style="margin:2px 0 0;font-size:12px;color:#475569;">Controlled BUSY, Tally/TallyPrime, CSV, Excel (.xlsx), &amp; XML migration with isolated Dry-Run, Decimal parity, &amp; Reconciliation.</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" id="btn-mig-new" class="btn-classic">+ New Batch</button>
+            <button type="button" id="btn-mig-open-legacy-modal" class="btn-classic">Legacy LocalStorage Import</button>
+          </div>
+        </div>
+
+        <!-- Overview KPI Strip -->
+        <div class="mig-overview-grid">
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Active Batch</span><strong id="mig-ov-batch-id">No Active Batch</strong></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Source Format</span><strong id="mig-ov-source">-</strong></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Destination Engine</span><strong id="mig-ov-dest-engine">-</strong></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Target Company / Branch / FY</span><div><strong id="mig-ov-company">-</strong> / <span id="mig-ov-branch">BR01</span> / <span id="mig-ov-fy">-</span></div></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Status</span><strong id="mig-ov-status">IDLE</strong></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Imported</span><strong id="mig-ov-imported" style="color:#166534;">0</strong></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Rejected / Duplicates / Errors</span><div><strong id="mig-ov-rejected" style="color:#b91c1c;">0</strong> / <span id="mig-ov-duplicate">0</span> / <span id="mig-ov-errors">0</span></div></div>
+          <div class="mig-kpi-card"><span class="mig-kpi-lbl">Reconciliation</span><strong id="mig-ov-recon">PENDING</strong></div>
+        </div>
+
+        <!-- Stepper Navigation -->
+        <div class="mig-stepper">
+          <button type="button" class="mig-step-pill active" data-step="1">1. Source &amp; Engine</button>
+          <button type="button" class="mig-step-pill" data-step="2">2. Upload Files</button>
+          <button type="button" class="mig-step-pill" data-step="3">3. File Inspection</button>
+          <button type="button" class="mig-step-pill" data-step="4">4. Field Mapping</button>
+          <button type="button" class="mig-step-pill" data-step="5">5. Validate &amp; Preview</button>
+          <button type="button" class="mig-step-pill" data-step="6">6. Dry Run &amp; Execute</button>
+          <button type="button" class="mig-step-pill" data-step="7">7. Reconciliation &amp; History</button>
+        </div>
+
+        <!-- Step 1: Source & Destination Engine -->
+        <div class="mig-step-panel" data-step="1" style="display:block;">
+          <div class="mig-card">
+            <h3>Step 1: Select Source Format, Destination Engine &amp; Cut-Off Controls</h3>
+            <div class="mig-form-grid">
+              <div>
+                <label class="field-lbl" for="mig-source-software">Source Software / Format</label>
+                <select id="mig-source-software" class="select-box">
+                  <option value="CSV">CSV (UTF-8 / Structured Export)</option>
+                  <option value="EXCEL">Excel (.xlsx Workbook)</option>
+                  <option value="XML">Structured XML</option>
+                  <option value="TALLY">Tally / TallyPrime XML (Guided Adapter)</option>
+                  <option value="BUSY">BUSY Accounting Export (Guided CSV/Excel Adapter)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-destination-engine">Destination Billing Engine (Strict Isolation)</label>
+                <select id="mig-destination-engine" class="select-box">
+                  <option value="traditional">Traditional Billing (Full Accounting + Inventory + Returns + GST)</option>
+                  <option value="fast_billing">Fast Billing POS (Separate POS Catalog, Stock &amp; Suppliers)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-dest-company">Target Company</label>
+                <select id="mig-dest-company" class="select-box"></select>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-dest-branch">Target Branch / Godown Code</label>
+                <input id="mig-dest-branch" type="text" class="text-box" value="BR01" placeholder="BR01" />
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-fin-year">Financial Year</label>
+                <input id="mig-fin-year" type="text" class="text-box" value="2026-2027" placeholder="2026-2027" />
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-cutoff-date">Historical Cut-Off Date (Transactions &lt;= Cut-Off Archived)</label>
+                <input id="mig-cutoff-date" type="date" class="text-box" />
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-config-conflict">Company / Tax Config Conflict Policy</label>
+                <select id="mig-config-conflict" class="select-box">
+                  <option value="SKIP">Keep Existing Destination Config (Skip Conflicting Config)</option>
+                  <option value="MERGE_EMPTY">Fill Only Blank Destination Config Fields</option>
+                  <option value="OVERWRITE">Explicitly Overwrite Matching Config Fields</option>
+                </select>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;padding-top:18px;">
+                <input id="mig-closing-as-opening" type="checkbox" checked />
+                <label for="mig-closing-as-opening" style="font-size:12px;">Closing-as-Opening Anti-Double-Counting Guard (Skip GL transactions on/before cut-off when importing opening balances)</label>
+              </div>
+            </div>
+            <div style="margin-top:12px;">
+              <button type="button" id="btn-mig-create-batch" class="btn-primary-classic">Create / Start Migration Batch &rarr;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Upload Source Files -->
+        <div class="mig-step-panel" data-step="2" style="display:none;">
+          <div class="mig-card">
+            <h3>Step 2: Upload Categorized Source Exports (CSV, .xlsx, XML — Max 25 MB)</h3>
+            <div class="mig-form-grid">
+              <div>
+                <label class="field-lbl" for="mig-file-category">Business Record Category</label>
+                <select id="mig-file-category" class="select-box"></select>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-sheet-select">Workbook Sheet Name (Optional for .xlsx)</label>
+                <select id="mig-sheet-select" class="select-box">
+                  <option value="">-- Auto / First Sheet --</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-file-input">Source Export File</label>
+                <input id="mig-file-input" type="file" accept=".csv,.xlsx,.xml,.txt" class="text-box" />
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <button type="button" id="btn-mig-upload-file" class="btn-primary-classic">Upload &amp; Analyze File</button>
+              </div>
+            </div>
+            <div style="margin-top:14px;">
+              <table class="erp-data-table" style="width:100%;font-size:12px;">
+                <thead>
+                  <tr><th>Filename</th><th>Format</th><th>Category</th><th>Sheet</th><th>Rows</th><th>Exact Duplicates</th><th>Action</th></tr>
+                </thead>
+                <tbody id="mig-uploaded-files-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3: File Inspection & Auto-Analysis -->
+        <div class="mig-step-panel" data-step="3" style="display:none;">
+          <div class="mig-card">
+            <h3>Step 3: Structural Inspection, Inferred Column Types &amp; Adapter Notices</h3>
+            <div id="mig-analysis-summary"></div>
+          </div>
+        </div>
+
+        <!-- Step 4: Field Mapping & Saved Templates -->
+        <div class="mig-step-panel" data-step="4" style="display:none;">
+          <div class="mig-card">
+            <h3>Step 4: Interactive Field Mapping, Value Transformations &amp; Reusable Templates</h3>
+            <div class="mig-form-grid" style="margin-bottom:10px;">
+              <div>
+                <label class="field-lbl" for="mig-mapping-file-select">Select Uploaded File</label>
+                <select id="mig-mapping-file-select" class="select-box"></select>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;padding-top:18px;">
+                <input id="mig-tax-inclusive" type="checkbox" />
+                <label for="mig-tax-inclusive" style="font-size:12px;">Rates in this file are Tax-Inclusive (auto-extract taxable base &amp; GST using Decimal)</label>
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-template-name">Mapping Template Name</label>
+                <input id="mig-template-name" type="text" class="text-box" placeholder="e.g. Tally_Customers_V1" />
+              </div>
+              <div>
+                <label class="field-lbl" for="mig-template-select">Saved Templates</label>
+                <div style="display:flex;gap:6px;">
+                  <select id="mig-template-select" class="select-box"><option value="">-- Select Saved Template --</option></select>
+                  <button type="button" id="btn-mig-load-template" class="btn-classic">Load</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:flex-end;gap:8px;">
+                <button type="button" id="btn-mig-apply-mapping" class="btn-primary-classic">Save Field Mapping</button>
+                <button type="button" id="btn-mig-save-template" class="btn-classic">Save Template</button>
+              </div>
+            </div>
+            <div id="mig-mapping-warnings" style="margin-bottom:8px;"></div>
+            <div style="max-height:300px;overflow:auto;">
+              <table class="erp-data-table" style="width:100%;font-size:12px;">
+                <thead><tr><th>Source Column Header</th><th>Detected Type</th><th>Destination Target Field (* Required)</th></tr></thead>
+                <tbody id="mig-mapping-tbody"></tbody>
+              </table>
+            </div>
+            <div style="margin-top:12px;">
+              <button type="button" id="btn-mig-validate-preview" class="btn-primary-classic">Validate All Files &amp; Preview &rarr;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 5: Validation & Preview -->
+        <div class="mig-step-panel" data-step="5" style="display:none;">
+          <div class="mig-card">
+            <h3>Step 5: Blocking vs Warning Validation &amp; Record-by-Record Preview</h3>
+            <div id="mig-val-strip" style="margin-bottom:10px;font-size:12px;"></div>
+            <div style="max-height:320px;overflow:auto;">
+              <table class="erp-data-table" style="width:100%;font-size:12px;">
+                <thead><tr><th>Category</th><th>Row #</th><th>Status</th><th>Normalized / Transformed Preview</th><th>Blocking Errors</th><th>Warnings</th></tr></thead>
+                <tbody id="mig-preview-tbody"></tbody>
+              </table>
+            </div>
+            <div style="margin-top:12px;">
+              <button type="button" id="btn-mig-run-dry-run" class="btn-primary-classic">Execute Isolated Dry Run (Disposable DB) &rarr;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 6: Dry Run & Owner Confirmation Gate -->
+        <div class="mig-step-panel" data-step="6" style="display:none;">
+          <div class="mig-card">
+            <h3>Step 6: Isolated Dry Run Results &amp; Mandatory Owner Confirmation</h3>
+            <div id="mig-dryrun-summary" style="margin-bottom:14px;"></div>
+            <div class="mig-confirm-box">
+              <h4 style="margin:0 0 8px;">Final Pre-Import Confirmation</h4>
+              <div id="mig-confirm-summary" style="font-size:12px;margin-bottom:10px;"></div>
+              <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:12px;">
+                <input id="mig-confirm-chk" type="checkbox" />
+                <span>I confirm the destination Engine, Company, Branch, Financial Year, Cut-Off rules, and authorize atomic production import.</span>
+              </label>
+              <button type="button" id="btn-mig-execute-import" class="btn-primary-classic">Execute Live Production Migration</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 7: Quantitative Reconciliation, Unsupported Archive & History -->
+        <div class="mig-step-panel" data-step="7" style="display:none;">
+          <div class="mig-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3 style="margin:0;">Step 7: Post-Import Reconciliation, Rejected/Unsupported Archive &amp; Audit History</h3>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="btn-mig-export-report" class="btn-classic">Export Sanitized Audit Report (JSON/CSV)</button>
+                <button type="button" id="btn-mig-cleanup" class="btn-classic">Purge Expired Staging (&gt;30d)</button>
+              </div>
+            </div>
+            <h4 style="margin:8px 0;">Source vs Destination Quantitative Reconciliation</h4>
+            <table class="erp-data-table" style="width:100%;font-size:12px;margin-bottom:14px;">
+              <thead><tr><th>Reconciliation Metric</th><th>Source Value</th><th>Destination Value</th><th>Variance</th><th>Status</th></tr></thead>
+              <tbody id="mig-recon-tbody"></tbody>
+            </table>
+
+            <h4 style="margin:8px 0;">Unsupported / Cut-Off Historical Records Archive</h4>
+            <div style="max-height:180px;overflow:auto;margin-bottom:14px;">
+              <table class="erp-data-table" style="width:100%;font-size:12px;">
+                <thead><tr><th>Category</th><th>Archive Reason</th><th>Raw Payload</th></tr></thead>
+                <tbody id="mig-unsupported-tbody"></tbody>
+              </table>
+            </div>
+
+            <h4 style="margin:8px 0;">Previous Migration Batches</h4>
+            <table class="erp-data-table" style="width:100%;font-size:12px;">
+              <thead><tr><th>Batch ID</th><th>Source</th><th>Engine</th><th>Company</th><th>FY</th><th>Status</th><th>Imported</th><th>Rejected</th><th>Action</th></tr></thead>
+              <tbody id="mig-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
     </main>
 
     <!-- =========================================================
@@ -5168,32 +6430,42 @@
           </fieldset>
 
           <fieldset class="group-box" style="margin-top: 8px;">
-            <legend class="group-title">Customer Pricing &amp; Category Discounts</legend>
-            <div style="font-size: 11px; color: #64748b; margin-bottom: 6px;">
-              Default discount rates automatically applied when billing customers in each category.
+            <legend class="group-title">Customer Categories &amp; Discount Management</legend>
+            <div style="font-size: 12px; color: #475569; margin-bottom: 6px;">
+              Manage <strong>Commercial</strong> and <strong>Non-commercial</strong> customer categories and configure their default discount percentages (0.00% to 100.00%).
             </div>
-            <div class="comp-field-row-split">
-              <div class="split-item">
-                <label for="cfg-disc-commercial">Commercial Discount (%)</label>
-                <input type="number" step="0.1" min="0" max="100" id="cfg-disc-commercial" value="5.0" />
-                <span class="sub-label">B2B / bulk buyers (default 5%)</span>
+            <div class="cat-mgr-groups" id="cat-mgr-groups">
+              <div class="cat-mgr-group-card">
+                <div class="cat-mgr-group-title">A. Commercial</div>
+                <div id="cat-mgr-list-commercial">
+                  <div class="cat-mgr-row">
+                    <label for="cfg-disc-commercial">Commercial</label>
+                    <input type="number" step="0.1" min="0" max="100" id="cfg-disc-commercial" value="5.0" />
+                  </div>
+                  <div class="cat-mgr-row">
+                    <label for="cfg-disc-sub-commercial">Sub-Commercial</label>
+                    <input type="number" step="0.1" min="0" max="100" id="cfg-disc-sub-commercial" value="2.5" />
+                  </div>
+                </div>
               </div>
-              <div class="split-item">
-                <label for="cfg-disc-sub-commercial">Sub-Commercial Discount (%)</label>
-                <input type="number" step="0.1" min="0" max="100" id="cfg-disc-sub-commercial" value="2.5" />
-                <span class="sub-label">Wholesale / regular buyers (default 2.5%)</span>
+              <div class="cat-mgr-group-card">
+                <div class="cat-mgr-group-title">B. Non-commercial</div>
+                <div id="cat-mgr-list-noncommercial">
+                  <div class="cat-mgr-row">
+                    <label for="cfg-disc-direct">Direct Customer</label>
+                    <input type="number" step="0.1" min="0" max="100" id="cfg-disc-direct" value="0.0" />
+                  </div>
+                </div>
               </div>
             </div>
-            <div class="comp-field-row-split" style="margin-top: 6px;">
-              <div class="split-item">
-                <label for="cfg-disc-direct">Direct Customer Discount (%)</label>
-                <input type="number" step="0.1" min="0" max="100" id="cfg-disc-direct" value="0.0" />
-                <span class="sub-label">Standard retail / walk-in (default 0%)</span>
-              </div>
-              <div class="split-item">
-                <label>Validation Rule</label>
-                <input type="text" value="0.00% to 100.00% allowed" readonly style="background: #e2e8f0; font-size: 11px;" />
-              </div>
+            <div class="cat-mgr-add-bar">
+              <select id="cat-mgr-new-group" aria-label="Category Group" style="min-width: 145px;">
+                <option value="Commercial">Commercial</option>
+                <option value="Non-commercial">Non-commercial</option>
+              </select>
+              <input type="text" id="cat-mgr-new-name" placeholder="New category name (e.g. Institutional)" style="flex: 1; min-width: 170px;" />
+              <input type="number" id="cat-mgr-new-disc" step="0.1" min="0" max="100" placeholder="Disc %" value="0.0" style="width: 90px;" />
+              <button type="button" class="btn-action" id="btn-cat-mgr-add">Add Category</button>
             </div>
           </fieldset>
 
@@ -6977,6 +8249,286 @@
       </div>
     </div>
 
+    <!-- =========================================================
+         PHASE 2F.2C-4.8 B4: COLLECTIONS MODALS
+    ========================================================== -->
+    <!-- Modal 1: Record Collection Activity -->
+    <div class="modal-overlay" id="modal-collection-activity" role="dialog" aria-modal="true">
+      <div class="create-comp-dialog-box" style="width: 600px; max-width: 95vw;">
+        <div class="create-comp-header">
+          <h2>Record Collection Activity</h2>
+          <button type="button" class="dialog-close-btn" id="btn-close-col-activity-modal">&times;</button>
+        </div>
+        <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 82vh; overflow-y: auto;">
+          <input type="hidden" id="col-act-customer-id" />
+          <div id="col-act-error-banner" class="col-banner" style="display: none;"></div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+            <div>
+              <label for="col-act-type" style="font-size: 12px; font-weight: 700;">Activity Type *</label>
+              <select id="col-act-type" class="select-box" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label for="col-act-method" style="font-size: 12px; font-weight: 700;">Contact Method *</label>
+              <select id="col-act-method" class="select-box" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label for="col-act-outcome" style="font-size: 12px; font-weight: 700;">Outcome *</label>
+              <select id="col-act-outcome" class="select-box" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label for="col-act-invoice-select" style="font-size: 12px; font-weight: 700;">Related Invoice</label>
+              <select id="col-act-invoice-select" class="select-box" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label for="col-act-date" style="font-size: 12px; font-weight: 700;">Activity Date *</label>
+              <input type="date" id="col-act-date" class="input-meta-compact" style="width: 100%;" />
+            </div>
+            <div>
+              <label for="col-act-followup-date" style="font-size: 12px; font-weight: 700;">Next Follow-up Date</label>
+              <input type="date" id="col-act-followup-date" class="input-meta-compact" style="width: 100%;" />
+            </div>
+            <div>
+              <label for="col-act-contact-person" style="font-size: 12px; font-weight: 700;">Contact Person</label>
+              <input type="text" id="col-act-contact-person" class="input-meta-compact" style="width: 100%;" placeholder="Name of person contacted" />
+            </div>
+            <div>
+              <label for="col-act-contact-phone" style="font-size: 12px; font-weight: 700;">Contact Phone</label>
+              <input type="text" id="col-act-contact-phone" class="input-meta-compact" style="width: 100%;" placeholder="Phone / extension" />
+            </div>
+          </div>
+
+          <div id="col-act-atomic-ptp-box" style="display: none; grid-template-columns: 1fr 1fr; gap: 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 4px; padding: 10px;">
+            <div>
+              <label for="col-act-ptp-amount" style="font-size: 12px; font-weight: 700; color: #1e40af;">Optional Promise Amount (₹)</label>
+              <input type="number" step="0.01" min="0.01" id="col-act-ptp-amount" class="input-meta-compact" style="width: 100%;" placeholder="0.00" />
+            </div>
+            <div>
+              <label for="col-act-ptp-date" style="font-size: 12px; font-weight: 700; color: #1e40af;">Expected Payment Date</label>
+              <input type="date" id="col-act-ptp-date" class="input-meta-compact" style="width: 100%;" />
+            </div>
+          </div>
+
+          <div>
+            <label for="col-act-notes" style="font-size: 12px; font-weight: 700;">Notes</label>
+            <textarea id="col-act-notes" rows="3" style="width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 4px;" placeholder="Summary of call, customer feedback, or payment commitment..."></textarea>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn-classic" id="btn-col-act-cancel">Cancel</button>
+            <button type="button" class="btn-save-primary" id="btn-col-act-submit">Save Activity</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 2: Create Promise to Pay -->
+    <div class="modal-overlay" id="modal-collection-promise" role="dialog" aria-modal="true">
+      <div class="create-comp-dialog-box" style="width: 620px; max-width: 95vw;">
+        <div class="create-comp-header">
+          <h2>Create Promise to Pay (Operational Commitment)</h2>
+          <button type="button" class="dialog-close-btn" id="btn-close-col-promise-modal">&times;</button>
+        </div>
+        <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 82vh; overflow-y: auto;">
+          <input type="hidden" id="col-ptp-customer-id" />
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 10px; font-size: 12px; color: #334155;">
+            <strong>Operational Rule:</strong> Recording a promise tracks a customer commitment only and does not alter accounting balances or invoice statuses.
+          </div>
+          <div id="col-ptp-error-banner" class="col-banner" style="display: none;"></div>
+          <div style="display: flex; gap: 16px; font-size: 12px; font-weight: 700;">
+            <label><input type="radio" name="col-ptp-mode" value="single" checked /> Account-Level / Single Invoice</label>
+            <label><input type="radio" name="col-ptp-mode" value="multi" /> Multi-Invoice Allocation Breakdown</label>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div>
+              <label for="col-ptp-amount" style="font-size: 12px; font-weight: 700;">Promised Amount (₹) *</label>
+              <input type="number" step="0.01" min="0.01" id="col-ptp-amount" class="input-meta-compact" style="width: 100%;" placeholder="0.00" />
+            </div>
+            <div>
+              <label for="col-ptp-date" style="font-size: 12px; font-weight: 700;">Expected Payment Date *</label>
+              <input type="date" id="col-ptp-date" class="input-meta-compact" style="width: 100%;" />
+            </div>
+          </div>
+          <div id="col-ptp-single-box">
+            <label for="col-ptp-invoice-select" style="font-size: 12px; font-weight: 700;">Specific Invoice (Optional)</label>
+            <select id="col-ptp-invoice-select" class="select-box" style="width: 100%;"></select>
+          </div>
+          <div id="col-ptp-multi-box" style="display: none;">
+            <div style="font-size: 12px; font-weight: 700; margin-bottom: 4px;">Allocate across open invoices (sum must equal Promised Amount):</div>
+            <div class="table-container" style="max-height: 170px; overflow-y: auto; border: 1px solid #cbd5e1;">
+              <table class="companies-table">
+                <thead>
+                  <tr style="background: #334155; color: #fff;">
+                    <th style="width: 36px; text-align: center;">Use</th>
+                    <th>Invoice #</th>
+                    <th style="text-align: right;">Outstanding</th>
+                    <th style="width: 130px; text-align: right;">Allocated (₹)</th>
+                  </tr>
+                </thead>
+                <tbody id="col-ptp-multi-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <label for="col-ptp-notes" style="font-size: 12px; font-weight: 700;">Notes</label>
+            <textarea id="col-ptp-notes" rows="2" style="width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 4px;"></textarea>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn-classic" id="btn-col-ptp-cancel">Cancel</button>
+            <button type="button" class="btn-save-primary" id="btn-col-ptp-submit">Create Promise</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 3: Promise Details, Chain Links, Reschedule & Cancel -->
+    <div class="modal-overlay" id="modal-collection-promise-detail" role="dialog" aria-modal="true">
+      <div class="create-comp-dialog-box" style="width: 680px; max-width: 95vw;">
+        <div class="create-comp-header">
+          <h2>Promise Commitment Details &amp; History</h2>
+          <button type="button" class="dialog-close-btn" id="btn-close-col-promise-detail">&times;</button>
+        </div>
+        <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 84vh; overflow-y: auto;">
+          <div id="col-pdet-error-banner" class="col-banner" style="display: none;"></div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; font-size: 12px;">
+            <div>Customer: <strong id="col-pdet-customer"></strong></div>
+            <div>Amount: <strong id="col-pdet-amount"></strong></div>
+            <div>Target Date: <strong id="col-pdet-date"></strong></div>
+            <div>Status: <span id="col-pdet-status"></span></div>
+            <div>Reschedules: <strong id="col-pdet-resched-count">0</strong></div>
+            <div>Notes: <span id="col-pdet-notes"></span></div>
+          </div>
+          <div id="col-pdet-allocations" style="font-size: 12px; color: #334155;"></div>
+          <div id="col-pdet-chain-links" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-pdet-show-reschedule">Reschedule Promise</button>
+            <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-pdet-open-reconcile" style="background: #15803d; color: #fff;">Reconcile Receipt</button>
+            <button type="button" class="btn-classic btn-sm col-mutation-only" id="btn-col-pdet-show-cancel" style="color: #b91c1c;">Cancel Promise</button>
+          </div>
+
+          <!-- Inline Reschedule Panel -->
+          <div id="col-pdet-reschedule-panel" style="display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 4px; padding: 10px;">
+            <div style="font-size: 12px; font-weight: 700; color: #1e40af; margin-bottom: 6px;">Reschedule creates a new linked commitment while preserving the original commitment history.</div>
+            <div style="display: grid; grid-template-columns: 160px 1fr; gap: 8px; align-items: end;">
+              <div>
+                <label for="col-resched-new-date" style="font-size: 11px; font-weight: 700;">New Promise Date *</label>
+                <input type="date" id="col-resched-new-date" class="input-meta-compact" style="width: 100%;" />
+              </div>
+              <div>
+                <label for="col-resched-reason" style="font-size: 11px; font-weight: 700;">Mandatory Reason *</label>
+                <input type="text" id="col-resched-reason" class="input-meta-compact" style="width: 100%;" placeholder="Reason for extension..." />
+              </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
+              <button type="button" class="btn-save-primary btn-sm" id="btn-col-resched-submit">Confirm Reschedule</button>
+            </div>
+          </div>
+
+          <!-- Inline Cancel Panel -->
+          <div id="col-pdet-cancel-panel" style="display: none; background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 10px;">
+            <div style="font-size: 12px; font-weight: 700; color: #991b1b; margin-bottom: 6px;">Cancel commitment cleanly (audit history is preserved permanently).</div>
+            <input type="text" id="col-cancel-ptp-reason" class="input-meta-compact" style="width: 100%; margin-bottom: 6px;" placeholder="Mandatory cancellation reason..." />
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <label style="font-size: 12px; font-weight: 600; color: #7f1d1d;">
+                <input type="checkbox" id="col-cancel-ptp-confirm-chk" /> Confirm permanent cancellation
+              </label>
+              <button type="button" class="btn-save-primary btn-sm" id="btn-col-cancel-ptp-submit" style="background: #dc2626;">Confirm Cancel Promise</button>
+            </div>
+          </div>
+
+          <div class="table-container" style="max-height: 170px; overflow-y: auto; border: 1px solid #cbd5e1;">
+            <table class="companies-table">
+              <thead>
+                <tr style="background: #334155; color: #fff;">
+                  <th>Action</th>
+                  <th>Transition</th>
+                  <th>Actor</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody id="col-pdet-history-tbody"></tbody>
+            </table>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end;">
+            <button type="button" class="btn-classic" id="btn-col-pdet-close">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 4: Reconcile Promise with Posted Receipt -->
+    <div class="modal-overlay" id="modal-collection-reconcile" role="dialog" aria-modal="true">
+      <div class="create-comp-dialog-box" style="width: 660px; max-width: 95vw;">
+        <div class="create-comp-header">
+          <h2>Reconcile Promise with Posted Customer Receipt</h2>
+          <button type="button" class="dialog-close-btn" id="btn-close-col-reconcile-modal">&times;</button>
+        </div>
+        <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 82vh; overflow-y: auto;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px;">
+            <span>Promised Amount: <strong id="col-rec-ptp-amt"></strong></span>
+            <span>Target Date: <strong id="col-rec-ptp-date"></strong></span>
+            <span>Scope: <strong id="col-rec-ptp-inv"></strong></span>
+          </div>
+          <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 4px; padding: 8px 10px; font-size: 12px; color: #92400e;">
+            Only verified <code>POSTED</code> receipts covering the full committed amount on matching invoice(s) qualify. Partial receipt reconciliation is rejected by the backend.
+          </div>
+          <div id="col-rec-error-banner" class="col-banner" style="display: none;"></div>
+          <div class="table-container" style="max-height: 220px; overflow-y: auto; border: 1px solid #cbd5e1;">
+            <table class="companies-table">
+              <thead>
+                <tr style="background: #1e3a8a; color: #fff;">
+                  <th style="width: 40px; text-align: center;">Pick</th>
+                  <th>Receipt #</th>
+                  <th>Date</th>
+                  <th style="text-align: right;">Total (₹)</th>
+                  <th>Allocations</th>
+                  <th style="text-align: center;">Status</th>
+                </tr>
+              </thead>
+              <tbody id="col-rec-receipts-tbody"></tbody>
+            </table>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn-classic" id="btn-col-rec-cancel">Cancel</button>
+            <button type="button" class="btn-save-primary" id="btn-col-rec-submit" style="background: #15803d;">Reconcile Promise</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 5: Reassign Collection Case -->
+    <div class="modal-overlay" id="modal-collection-reassign" role="dialog" aria-modal="true">
+      <div class="create-comp-dialog-box" style="width: 480px; max-width: 95vw;">
+        <div class="create-comp-header">
+          <h2>Reassign Collection Case</h2>
+          <button type="button" class="dialog-close-btn" id="btn-close-col-reassign-modal">&times;</button>
+        </div>
+        <div style="padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+          <input type="hidden" id="col-reas-customer-id" />
+          <div style="font-size: 13px; color: #334155;">
+            Reassigning active follow-ups and pending commitments for: <strong id="col-reas-customer-name"></strong>
+          </div>
+          <div id="col-reas-error-banner" class="col-banner" style="display: none;"></div>
+          <div>
+            <label for="col-reas-user-select" style="font-size: 12px; font-weight: 700;">Assign To Staff *</label>
+            <select id="col-reas-user-select" class="select-box" style="width: 100%;"></select>
+          </div>
+          <div>
+            <label for="col-reas-reason" style="font-size: 12px; font-weight: 700;">Reason / Notes</label>
+            <input type="text" id="col-reas-reason" class="input-meta-compact" style="width: 100%;" placeholder="Optional handover notes..." />
+          </div>
+          <label style="font-size: 12px; font-weight: 600; color: #334155;">
+            <input type="checkbox" id="col-reas-confirm-chk" /> Confirm reassigning this customer's collection case
+          </label>
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn-classic" id="btn-col-reas-cancel">Cancel</button>
+            <button type="button" class="btn-save-primary" id="btn-col-reas-submit">Confirm Reassignment</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="app-toast" class="app-toast"></div>
   </div>
 </div>
@@ -6990,6 +8542,8 @@
 <script src="js/header.js"></script>
 <script src="js/dashboard.js"></script>
 <script src="js/global_search.js"></script>
+<script src="js/collections.js"></script>
+<script src="js/migration_centre.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

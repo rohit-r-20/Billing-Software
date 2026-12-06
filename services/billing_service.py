@@ -6,9 +6,10 @@ payment recording, and sales returns with full transaction rollback protection.
 import uuid
 import json
 from datetime import datetime
+from decimal import Decimal
 from typing import Dict, Any, List, Optional, Tuple
 from db.database import db_manager, DatabaseManager
-from services.tax_service import tax_service
+from services.tax_service import tax_service, to_decimal, round_money
 from services.company_service import resolve_cached_company_id
 from services.voucher_numbering_service import voucher_numbering_service
 from core.logging_config import logger
@@ -110,7 +111,8 @@ class BillingService:
         narration: str = "",
         series: str = "Main",
         cashier_username: str = "A",
-        customer_category: Optional[str] = None
+        customer_category: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Atomically commits a complete sale invoice with:
@@ -126,6 +128,26 @@ class BillingService:
             raise ValueError("Cannot checkout an empty invoice. At least one line item is required.")
 
         actual_company_id = self._resolve_company_id(company_id)
+        clean_idemp = str(idempotency_key).strip() if idempotency_key else None
+        if clean_idemp:
+            with self.db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT entity_id FROM audit_logs
+                    WHERE company_id = ? AND action = 'CREATE_SALE' AND entity_type = 'INVOICE'
+                      AND details LIKE ?
+                    ORDER BY created_at DESC LIMIT 1;
+                    """,
+                    (actual_company_id, f"%[IDEM:{clean_idemp}]%"),
+                )
+                idem_row = cur.fetchone()
+                if idem_row and idem_row["entity_id"]:
+                    existing = self.get_voucher_details(actual_company_id, idem_row["entity_id"])
+                    if existing:
+                        existing.setdefault("voucher_id", existing.get("id"))
+                        existing["is_idempotent_replay"] = True
+                        return existing
 
         # Set default date if omitted (DD-MM-YYYY)
         if not vch_date:
@@ -204,7 +226,7 @@ class BillingService:
             )
 
             # Check company negative stock policy & validate availability
-            cursor.execute("SELECT allow_negative_stock FROM company_configs WHERE company_id = ?;", (company_id,))
+            cursor.execute("SELECT allow_negative_stock FROM company_configs WHERE company_id = ?;", (actual_company_id,))
             cfg_row = cursor.fetchone()
             allow_negative = bool(cfg_row and cfg_row["allow_negative_stock"]) if cfg_row else False
 
@@ -219,7 +241,7 @@ class BillingService:
                 if not item_id or len(str(item_id)) < 10:
                     cursor.execute("""
                         SELECT id, name FROM items WHERE company_id = ? AND (UPPER(name) = ? OR UPPER(alias) = ?);
-                    """, (company_id, line_name.upper(), line_name.upper()))
+                    """, (actual_company_id, line_name.upper(), line_name.upper()))
                     resolved_row = cursor.fetchone()
                     if resolved_row:
                         item_id = resolved_row["id"]
@@ -518,6 +540,7 @@ class BillingService:
                     """, (str(uuid.uuid4()), journal_id, abs(round_val)))
 
             # 5. Audit Log
+            idem_suffix = f" [IDEM:{clean_idemp}]" if clean_idemp else ""
             cursor.execute("""
                 INSERT INTO audit_logs (
                     id, company_id, username, action, entity_type, entity_id, details
@@ -527,7 +550,7 @@ class BillingService:
                 actual_company_id,
                 cashier_username,
                 vch_no,
-                f"Completed sale for ₹{totals['grand_total']} to {resolved_party_name}"
+                f"Completed sale for ₹{totals['grand_total']} to {resolved_party_name}{idem_suffix}"
             ))
 
             conn.commit()
@@ -535,6 +558,7 @@ class BillingService:
         # Authoritatively evaluate low-stock alerts for the sold items after real-time inventory deduction
         try:
             from services.inventory_service import inventory_service
+            inventory_service.invalidate_alerts_cache(actual_company_id)
             for it_id in needed_quantities.keys():
                 inventory_service.evaluate_low_stock_alerts(actual_company_id, branch_id=branch_id, item_id=it_id)
         except Exception as e:
@@ -561,25 +585,17 @@ class BillingService:
         }
 
     def get_voucher_details(self, company_id: str, voucher_id_or_no: str) -> Optional[Dict[str, Any]]:
-        """Retrieve full voucher header, line items, and payment breakdown."""
+        """Retrieve full voucher header, line items, and payment breakdown (strictly company-isolated)."""
+        actual_cid = self._resolve_company_id(company_id)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT v.*, c.name as company_name, c.gstin as company_gstin, c.state as company_state
                 FROM sales_vouchers v
                 LEFT JOIN companies c ON c.id = v.company_id
-                WHERE (v.company_id = ? OR c.code = ?) AND (v.id = ? OR v.vch_no = ?);
-            """, (company_id, company_id, voucher_id_or_no, voucher_id_or_no))
+                WHERE v.company_id = ? AND (v.id = ? OR v.vch_no = ?);
+            """, (actual_cid, voucher_id_or_no, voucher_id_or_no))
             vch_row = cursor.fetchone()
-            if not vch_row:
-                # Fallback: find by voucher id / number alone if company constraint was code or UUID mismatch
-                cursor.execute("""
-                    SELECT v.*, c.name as company_name, c.gstin as company_gstin, c.state as company_state
-                    FROM sales_vouchers v
-                    LEFT JOIN companies c ON c.id = v.company_id
-                    WHERE v.id = ? OR v.vch_no = ?;
-                """, (voucher_id_or_no, voucher_id_or_no))
-                vch_row = cursor.fetchone()
             if not vch_row:
                 return None
 
@@ -998,6 +1014,7 @@ class BillingService:
         # Re-evaluate low-stock alerts
         try:
             from services.inventory_service import inventory_service
+            inventory_service.invalidate_alerts_cache(company_id)
             inventory_service.evaluate_low_stock_alerts(company_id)
         except Exception as e:
             logger.debug(f"evaluate_low_stock_alerts after sale modify: {e}")
@@ -1021,43 +1038,250 @@ class BillingService:
             "Use controlled modification or appropriate sales return / credit note workflow."
         )
 
+    def _verify_adhoc_authorization(self, conn, company_id: str, data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        """Verifies that an ad-hoc return has manager or administrator authorization."""
+        role = (data.get("role") or data.get("role_name") or "").strip().lower()
+        auth_user = (data.get("authorized_by") or data.get("authorizing_user") or data.get("user_id") or data.get("username") or "").strip()
+
+        if role in ("administrator", "manager", "store manager", "admin"):
+            return True, auth_user or "Administrator"
+
+        if auth_user:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT username, role_name FROM users
+                WHERE (company_id = ? OR company_id IS NULL)
+                  AND (id = ? OR UPPER(username) = ?);
+            """, (company_id, auth_user, auth_user.upper()))
+            u_row = cursor.fetchone()
+            if u_row:
+                u_role = (u_row["role_name"] or "").strip().lower()
+                if u_role in ("administrator", "manager", "store manager", "admin"):
+                    return True, u_row["username"]
+        return False, None
+
     def create_sales_return(
         self,
         company_id: str,
         data: Dict[str, Any]
     ) -> Dict[str, Any]:
         """
-        Processes a Sales Return (Credit Note).
-        - Linked to original sales invoice
+        Processes a Sales Return (Credit Note) with cumulative return quantity enforcement.
+        - Validates original invoice linkage, company context, and branch context
+        - Enforces that cumulative return quantities do not exceed original invoice line quantities
+        - Requires manager/admin authorization and audit logging for ad-hoc returns
         - Restores saleable stock in stock_balances and stock_movements
         - Reverses sales revenue and output tax liability in double-entry journal
         """
-        orig_vch_id = data.get("original_voucher_id")
-        orig_vch = self.get_voucher_details(company_id, orig_vch_id) if orig_vch_id else None
+        target_db = self.db
+        actual_company_id = resolve_cached_company_id(self.db, company_id)
 
-        customer_name = data.get("customer_name") or (orig_vch.get("party_name") if orig_vch else "CASH")
-        orig_inv_no = data.get("original_invoice_no") or (orig_vch.get("vch_no") if orig_vch else "")
+        orig_vch_id = str(data.get("original_voucher_id") or data.get("voucher_id") or "").strip()
+        orig_inv_no = str(data.get("original_invoice_no") or data.get("invoice_no") or "").strip()
+        return_type = str(data.get("return_type") or "").strip().upper()
+        is_explicit_adhoc = (return_type == "ADHOC" or data.get("is_adhoc") is True)
+        has_orig_ref = bool(orig_vch_id or orig_inv_no)
+
+        if is_explicit_adhoc and has_orig_ref:
+            raise ValueError(f"Invalid ad-hoc return: Ad-hoc returns cannot specify an original invoice reference ('{orig_vch_id or orig_inv_no}').")
+
+        is_adhoc = is_explicit_adhoc or (not has_orig_ref)
+
         vch_date = data.get("vch_date") or datetime.now().strftime("%d-%m-%Y")
-        branch_id = data.get("branch_id") or (orig_vch.get("branch_id") if orig_vch else None)
-        reason = data.get("reason") or "Customer Return"
+        branch_id = data.get("branch_id")
+        if not branch_id:
+            try:
+                from services.company_service import get_cached_default_branch_id
+                branch_id = get_cached_default_branch_id(self.db, actual_company_id)
+            except Exception:
+                pass
+        reason = (data.get("reason") or "Customer Return").strip()
         items = data.get("items") or []
 
         if not items:
             raise ValueError("Sales return must contain at least one returned item.")
 
         ret_id = str(uuid.uuid4())
-        with self.db.get_connection() as conn:
+        with target_db.get_connection() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+            except Exception:
+                pass
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(id) FROM sales_returns WHERE company_id = ?;", (company_id,))
+
+            # -------------------------------------------------------------
+            # 1. INVOICE-LINKED VALIDATION & CUMULATIVE QUANTITY ENFORCEMENT
+            # -------------------------------------------------------------
+            orig_vch = None
+            line_allocations = []
+            if not is_adhoc:
+                # 1.1 Strict invoice lookup
+                cursor.execute("""
+                    SELECT v.*, c.code as company_code
+                    FROM sales_vouchers v
+                    LEFT JOIN companies c ON c.id = v.company_id
+                    WHERE (v.id = ? OR v.vch_no = ?);
+                """, (orig_vch_id or orig_inv_no, orig_inv_no or orig_vch_id))
+                vch_row = cursor.fetchone()
+                if not vch_row:
+                    raise ValueError(f"Referenced original sales invoice '{orig_vch_id or orig_inv_no}' not found for company '{company_id}'.")
+
+                orig_vch = dict(vch_row)
+                if orig_vch["company_id"] != actual_company_id and orig_vch.get("company_code") != company_id:
+                    raise ValueError(f"Referenced sales invoice '{orig_vch['vch_no']}' belongs to a different company.")
+
+                if branch_id and orig_vch.get("branch_id") and branch_id != orig_vch.get("branch_id"):
+                    raise ValueError(f"Referenced sales invoice '{orig_vch['vch_no']}' belongs to branch '{orig_vch.get('branch_id')}', which does not match return branch '{branch_id}'.")
+
+                if orig_vch.get("is_cancelled"):
+                    raise ValueError(f"Cannot process return against cancelled sales invoice '{orig_vch['vch_no']}'.")
+
+                orig_vch_id = orig_vch["id"]
+                orig_inv_no = orig_vch["vch_no"]
+                branch_id = branch_id or orig_vch.get("branch_id")
+                customer_name = data.get("customer_name") or orig_vch.get("party_name") or "CASH"
+
+                # 1.2 Fetch original invoice lines
+                cursor.execute("""
+                    SELECT id, voucher_id, item_id, sn, item_name, qty, unit, price, tax_rate
+                    FROM sales_voucher_items
+                    WHERE voucher_id = ?
+                    ORDER BY sn ASC;
+                """, (orig_vch_id,))
+                orig_lines = [dict(r) for r in cursor.fetchall()]
+                if not orig_lines:
+                    raise ValueError(f"Original sales invoice '{orig_vch['vch_no']}' contains no line items.")
+
+                # 1.3 Fetch previously returned items from finalized (non-cancelled) sales returns
+                cursor.execute("""
+                    SELECT sri.id, sri.return_id, sri.item_id, sri.sn, sri.qty
+                    FROM sales_returns sr
+                    JOIN sales_return_items sri ON sri.return_id = sr.id
+                    WHERE sr.company_id = ? AND sr.original_voucher_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM audit_logs al
+                          WHERE al.entity_id = sr.id AND al.action IN ('CANCEL', 'CANCELLED', 'REJECT', 'DRAFT')
+                      );
+                """, (actual_company_id, orig_vch_id))
+                prev_return_items = [dict(r) for r in cursor.fetchall()]
+
+                # Also inspect audit_logs for exact line allocations if present
+                cursor.execute("""
+                    SELECT al.entity_id, al.details
+                    FROM audit_logs al
+                    JOIN sales_returns sr ON sr.id = al.entity_id
+                    WHERE sr.company_id = ? AND sr.original_voucher_id = ?
+                      AND al.action = 'SALES_RETURN'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM audit_logs al2
+                          WHERE al2.entity_id = sr.id AND al2.action IN ('CANCEL', 'CANCELLED', 'REJECT', 'DRAFT')
+                      );
+                """, (actual_company_id, orig_vch_id))
+                audit_allocations = {}
+                for a_r in cursor.fetchall():
+                    try:
+                        d = json.loads(a_r["details"])
+                        for alloc in d.get("line_allocations", []):
+                            lid = alloc.get("original_line_id")
+                            if lid:
+                                audit_allocations[lid] = audit_allocations.get(lid, 0.0) + float(alloc.get("qty") or 0.0)
+                    except Exception:
+                        pass
+
+                # Calculate cumulative returned qty per original line
+                previously_returned_by_line = {}
+                for ol in orig_lines:
+                    lid = ol["id"]
+                    if lid in audit_allocations:
+                        previously_returned_by_line[lid] = audit_allocations[lid]
+                    else:
+                        matched_qty = sum(
+                            float(pri["qty"]) for pri in prev_return_items
+                            if pri["item_id"] == ol["item_id"] and (pri["sn"] == ol["sn"] or len(orig_lines) == 1)
+                        )
+                        previously_returned_by_line[lid] = matched_qty
+
+                remaining_qty_by_line = {
+                    ol["id"]: max(0.0, float(ol["qty"]) - previously_returned_by_line.get(ol["id"], 0.0))
+                    for ol in orig_lines
+                }
+
+                # 1.4 Validate requested return items against remaining returnable quantities
+                for idx, it in enumerate(items, start=1):
+                    ret_qty = float(it.get("qty") or 0.0)
+                    if ret_qty <= 0:
+                        raise ValueError(f"Return quantity for item '{it.get('name') or idx}' must be greater than zero.")
+
+                    req_line_id = it.get("original_line_id") or it.get("line_id")
+                    req_sn = it.get("original_sn") or it.get("sn")
+                    item_id = it.get("item_id") or it.get("id")
+
+                    matched_line = None
+                    if req_line_id:
+                        matched_line = next((l for l in orig_lines if l["id"] == str(req_line_id)), None)
+                        if not matched_line:
+                            raise ValueError(f"Original invoice line '{req_line_id}' not found on sales invoice '{orig_vch['vch_no']}'.")
+                    elif req_sn is not None:
+                        try:
+                            req_sn_int = int(req_sn)
+                            matched_line = next((l for l in orig_lines if l["sn"] == req_sn_int), None)
+                        except (ValueError, TypeError):
+                            pass
+
+                    if not matched_line and item_id:
+                        matched_line = next((l for l in orig_lines if l["item_id"] == item_id and remaining_qty_by_line[l["id"]] > 0), None)
+                        if not matched_line:
+                            matched_line = next((l for l in orig_lines if l["item_id"] == item_id), None)
+
+                    if not matched_line:
+                        item_desc = it.get("name") or item_id or f"Line {idx}"
+                        raise ValueError(f"Item '{item_desc}' does not match any item on original sales invoice '{orig_vch['vch_no']}'.")
+
+                    line_id = matched_line["id"]
+                    rem = remaining_qty_by_line[line_id]
+                    if ret_qty > rem + 1e-6:
+                        raise ValueError(
+                            f"Return quantity {ret_qty} for item '{matched_line['item_name']}' exceeds remaining returnable quantity {rem:.2f} on sales invoice '{orig_vch['vch_no']}'."
+                        )
+
+                    remaining_qty_by_line[line_id] -= ret_qty
+                    line_allocations.append({
+                        "original_line_id": line_id,
+                        "sn": matched_line["sn"],
+                        "item_id": matched_line["item_id"],
+                        "qty": ret_qty
+                    })
+                    it["matched_sn"] = matched_line["sn"]
+                    it["matched_line_id"] = line_id
+            else:
+                # -------------------------------------------------------------
+                # 2. AD-HOC RETURN AUTHORIZATION & CONTROLS
+                # -------------------------------------------------------------
+                if orig_vch_id or orig_inv_no:
+                    raise ValueError(f"Invalid original invoice reference '{orig_vch_id or orig_inv_no}'. Ad-hoc returns cannot specify an unverified invoice reference.")
+
+                is_auth, auth_user = self._verify_adhoc_authorization(conn, actual_company_id, data)
+                if not is_auth:
+                    raise PermissionError("Ad-hoc returns require authorization by an Administrator or Manager.")
+
+                if not reason or reason == "Customer Return":
+                    raise ValueError("A documented reason/justification is required for ad-hoc returns.")
+
+                customer_name = data.get("customer_name") or "CASH"
+
+            # -------------------------------------------------------------
+            # 3. GENERATE SEQUENTIAL VOUCHER NUMBER
+            # -------------------------------------------------------------
+            cursor.execute("SELECT COUNT(id) FROM sales_returns WHERE company_id = ?;", (actual_company_id,))
             cnt = cursor.fetchone()[0] + 1
 
-            vch_cfg = voucher_numbering_service.get_fast_config(company_id, "sales_return")
+            vch_cfg = voucher_numbering_service.get_fast_config(actual_company_id, "sales_return")
             if vch_cfg.get("is_custom_enabled"):
                 start_num = int(vch_cfg.get("start_number") or 1)
                 next_seq = max(cnt, start_num)
                 vch_no = voucher_numbering_service.format_voucher_number(vch_cfg, next_seq, financial_year="2026-2027", branch_code="BR01")
                 while True:
-                    cursor.execute("SELECT id FROM sales_returns WHERE company_id = ? AND vch_no = ?;", (company_id, vch_no))
+                    cursor.execute("SELECT id FROM sales_returns WHERE company_id = ? AND vch_no = ?;", (actual_company_id, vch_no))
                     if not cursor.fetchone():
                         break
                     next_seq += 1
@@ -1065,10 +1289,20 @@ class BillingService:
             else:
                 vch_no = f"SR-{str(cnt).zfill(6)}"
 
-            total_taxable = 0.0
-            total_cgst = 0.0
-            total_sgst = 0.0
-            total_grand = 0.0
+            orig_igst = float(orig_vch.get("igst_amount") or 0.0) if orig_vch else 0.0
+            orig_sale_type = str(orig_vch.get("sale_type") or "") if orig_vch else ""
+            is_interstate = bool(
+                data.get("is_interstate")
+                or orig_igst > 0.0
+                or orig_sale_type.upper().startswith("I/")
+                or str(data.get("sale_type") or "").upper().startswith("I/")
+            )
+
+            total_taxable = Decimal("0.00")
+            total_cgst = Decimal("0.00")
+            total_sgst = Decimal("0.00")
+            total_igst = Decimal("0.00")
+            total_grand = Decimal("0.00")
 
             calculated_items = []
             for idx, it in enumerate(items, start=1):
@@ -1077,49 +1311,70 @@ class BillingService:
                 if not item_id or len(str(item_id)) < 10:
                     cursor.execute("""
                         SELECT id FROM items WHERE company_id = ? AND (UPPER(name) = ? OR UPPER(alias) = ?);
-                    """, (company_id, name.strip().upper(), name.strip().upper()))
+                    """, (actual_company_id, name.strip().upper(), name.strip().upper()))
                     row_it = cursor.fetchone()
                     if row_it:
                         item_id = row_it["id"]
 
-                qty = float(it.get("qty") or 1.0)
-                rate = float(it.get("rate") or it.get("price") or 0.0)
-                tax_rate = float(it.get("tax_rate") if it.get("tax_rate") is not None else 18.0)
+                qty = to_decimal(it.get("qty"), "1")
+                raw_rate = it.get("rate") if it.get("rate") is not None else it.get("price")
+                rate = to_decimal(raw_rate, "0")
+                disc_pct = to_decimal(it.get("discount_percent") if it.get("discount_percent") is not None else it.get("discount_pct"), "0")
+                tax_rate = to_decimal(it.get("tax_rate") if it.get("tax_rate") is not None else "18.0")
                 restock = (it.get("restock_condition") or "SALEABLE").upper()
 
-                taxable = round(qty * rate, 2)
-                tax = round(taxable * (tax_rate / 100.0), 2)
-                cgst = round(tax / 2.0, 2)
-                sgst = round(tax - cgst, 2)
-                line_tot = round(taxable + tax, 2)
+                gross = round_money(qty * rate)
+                disc_amt = round_money(gross * (disc_pct / Decimal("100")))
+                taxable = round_money(gross - disc_amt)
+                tax = round_money(taxable * (tax_rate / Decimal("100")))
+                if is_interstate:
+                    cgst = Decimal("0.00")
+                    sgst = Decimal("0.00")
+                    igst = tax
+                else:
+                    cgst = round_money(tax / Decimal("2"))
+                    sgst = round_money(tax - cgst)
+                    igst = Decimal("0.00")
+                line_tot = round_money(taxable + tax)
 
                 total_taxable += taxable
                 total_cgst += cgst
                 total_sgst += sgst
+                total_igst += igst
                 total_grand += line_tot
 
                 calculated_items.append({
                     "item_id": item_id,
                     "name": name,
-                    "qty": qty,
+                    "qty": float(qty),
                     "unit": it.get("unit", "Pcs."),
-                    "rate": rate,
-                    "tax_rate": tax_rate,
-                    "tax_amount": tax,
-                    "line_total": line_tot,
-                    "restock_condition": restock
+                    "rate": float(rate),
+                    "tax_rate": float(tax_rate),
+                    "tax_amount": float(tax),
+                    "line_total": float(line_tot),
+                    "restock_condition": restock,
+                    "sn": it.get("matched_sn", idx),
+                    "original_line_id": it.get("matched_line_id")
                 })
+
+            total_taxable = round_money(total_taxable)
+            total_cgst = round_money(total_cgst)
+            total_sgst = round_money(total_sgst)
+            total_igst = round_money(total_igst)
+            total_grand = round_money(total_grand)
 
             cursor.execute("""
                 INSERT INTO sales_returns (
                     id, company_id, branch_id, vch_no, original_voucher_id,
                     original_invoice_no, vch_date, customer_name, reason,
                     taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
-                ret_id, company_id, branch_id, vch_no, orig_vch_id,
-                orig_inv_no, vch_date, customer_name, reason,
-                total_taxable, total_cgst, total_sgst, total_grand
+                ret_id, actual_company_id, branch_id, vch_no,
+                orig_vch_id if not is_adhoc else None,
+                orig_inv_no if not is_adhoc else None,
+                vch_date, customer_name, reason,
+                float(total_taxable), float(total_cgst), float(total_sgst), float(total_igst), float(total_grand)
             ))
 
             for it in calculated_items:
@@ -1129,7 +1384,7 @@ class BillingService:
                         tax_rate, tax_amount, line_total, restock_condition
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """, (
-                    str(uuid.uuid4()), ret_id, it["item_id"], idx, it["name"],
+                    str(uuid.uuid4()), ret_id, it["item_id"], it["sn"], it["name"],
                     it["qty"], it["unit"], it["rate"], it["tax_rate"], it["tax_amount"],
                     it["line_total"], it["restock_condition"]
                 ))
@@ -1141,7 +1396,7 @@ class BillingService:
                         ON CONFLICT(branch_id, item_id) DO UPDATE SET
                             current_qty = stock_balances.current_qty + excluded.current_qty,
                             last_updated = CURRENT_TIMESTAMP;
-                    """, (str(uuid.uuid4()), company_id, branch_id, it["item_id"], it["qty"]))
+                    """, (str(uuid.uuid4()), actual_company_id, branch_id, it["item_id"], it["qty"]))
 
                     cursor.execute("""
                         INSERT INTO stock_movements (
@@ -1149,45 +1404,92 @@ class BillingService:
                             qty, unit_cost, reference_type, reference_id, notes
                         ) VALUES (?, ?, ?, ?, 'SALES_RETURN', ?, ?, 'SALES_RETURN', ?, ?);
                     """, (
-                        str(uuid.uuid4()), company_id, branch_id, it["item_id"],
+                        str(uuid.uuid4()), actual_company_id, branch_id, it["item_id"],
                         it["qty"], it["rate"], vch_no, f"Sales Return from {customer_name}: {reason}"
                     ))
 
+            # Reversal Journal Entry
             journal_id = str(uuid.uuid4())
             cursor.execute("""
                 INSERT INTO journal_entries (
                     id, company_id, vch_no, vch_date, vch_type, reference_id, narration
                 ) VALUES (?, ?, ?, ?, 'SALES_RETURN', ?, ?);
             """, (
-                journal_id, company_id, vch_no, vch_date, ret_id,
+                journal_id, actual_company_id, vch_no, vch_date, ret_id,
                 f"Sales Return from {customer_name} Credit Note #{vch_no}"
             ))
 
             cursor.execute("""
                 INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                 VALUES (?, ?, 'Sales Returns Account', ?, 0.0, 'Reversal of sales revenue');
-            """, (str(uuid.uuid4()), journal_id, total_taxable))
+            """, (str(uuid.uuid4()), journal_id, float(total_taxable)))
 
-            if total_cgst > 0:
+            if total_cgst > Decimal("0.00"):
                 cursor.execute("""
                     INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                     VALUES (?, ?, 'Output CGST Reversal', ?, 0.0, 'Reversal of output tax liability');
-                """, (str(uuid.uuid4()), journal_id, total_cgst))
-            if total_sgst > 0:
+                """, (str(uuid.uuid4()), journal_id, float(total_cgst)))
+            if total_sgst > Decimal("0.00"):
                 cursor.execute("""
                     INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                     VALUES (?, ?, 'Output SGST Reversal', ?, 0.0, 'Reversal of output tax liability');
-                """, (str(uuid.uuid4()), journal_id, total_sgst))
+                """, (str(uuid.uuid4()), journal_id, float(total_sgst)))
+            if total_igst > Decimal("0.00"):
+                cursor.execute("""
+                    INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
+                    VALUES (?, ?, 'Output IGST Reversal', ?, 0.0, 'Reversal of interstate output tax liability');
+                """, (str(uuid.uuid4()), journal_id, float(total_igst)))
 
             cursor.execute("""
                 INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                 VALUES (?, ?, ?, 0.0, ?, 'Refund / credit note to customer');
-            """, (str(uuid.uuid4()), journal_id, f"Customer / Cash ({customer_name})", total_grand))
+            """, (str(uuid.uuid4()), journal_id, f"Customer / Cash ({customer_name})", float(total_grand)))
+
+            # -------------------------------------------------------------
+            # 4. AUDIT TRAIL LOGGING
+            # -------------------------------------------------------------
+            audit_id = str(uuid.uuid4())
+            audit_details = {
+                "return_type": "ADHOC" if is_adhoc else "INVOICE_LINKED",
+                "voucher_no": vch_no,
+                "original_voucher_id": orig_vch_id if not is_adhoc else None,
+                "original_invoice_no": orig_inv_no if not is_adhoc else None,
+                "reason": reason,
+                "initiating_user": data.get("username") or data.get("user_id") or "System",
+                "authorizing_user": data.get("authorized_by") or data.get("authorizing_user") or ("Administrator" if is_adhoc else None),
+                "line_allocations": line_allocations if not is_adhoc else [],
+                "grand_total": float(total_grand),
+                "timestamp": datetime.now().isoformat()
+            }
+            try:
+                cursor.execute("PRAGMA table_info(audit_logs);")
+                col_names = [r[1] for r in cursor.fetchall()]
+                if "username" in col_names:
+                    cursor.execute("""
+                        INSERT INTO audit_logs (id, company_id, username, action, entity_type, entity_id, details)
+                        VALUES (?, ?, ?, 'SALES_RETURN', 'SALES_RETURN', ?, ?);
+                    """, (
+                        audit_id, actual_company_id,
+                        data.get("username") or "System",
+                        ret_id, json.dumps(audit_details)
+                    ))
+                else:
+                    cursor.execute("""
+                        INSERT INTO audit_logs (id, company_id, user_id, event_type, entity_type, entity_id, payload_json)
+                        VALUES (?, ?, ?, 'SALES_RETURN', 'SALES_RETURN', ?, ?);
+                    """, (
+                        audit_id, actual_company_id,
+                        data.get("user_id") or "System",
+                        ret_id, json.dumps(audit_details)
+                    ))
+            except Exception as e:
+                logger.debug(f"sales return audit_logs note: {e}")
 
             conn.commit()
 
         try:
             from services.inventory_service import inventory_service
+            inventory_service.invalidate_alerts_cache(company_id)
             inventory_service.evaluate_low_stock_alerts(company_id)
         except Exception as e:
             logger.debug(f"evaluate_low_stock_alerts after sales return: {e}")
@@ -1197,7 +1499,11 @@ class BillingService:
             "id": ret_id,
             "return_id": ret_id,
             "vch_no": vch_no,
-            "grand_total": total_grand,
+            "taxable_amount": float(total_taxable),
+            "cgst_amount": float(total_cgst),
+            "sgst_amount": float(total_sgst),
+            "igst_amount": float(total_igst),
+            "grand_total": float(total_grand),
             "items_count": len(calculated_items)
         }
 
@@ -1345,23 +1651,24 @@ class BillingService:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             for cat, val in discounts.items():
-                if cat not in ("Commercial", "Sub-Commercial", "Direct Customer"):
-                    continue
+                clean_cat = str(cat or "").strip()
+                if not clean_cat or len(clean_cat) > 80:
+                    raise ValueError("Category name must be 1-80 non-empty characters.")
                 try:
                     pct = float(val)
                 except (ValueError, TypeError):
                     pct = 0.0
                 if pct < 0.0 or pct > 100.0:
-                    raise ValueError(f"Discount percentage for {cat} must be between 0.00% and 100.00%.")
-                pct = round(pct, 2)
+                    raise ValueError(f"Discount percentage for {clean_cat} must be between 0.00% and 100.00%.")
+                pct = float(round_money(to_decimal(pct, "0")))
                 cursor.execute("""
                     INSERT INTO customer_category_discounts (id, company_id, category, discount_percent, updated_at)
                     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(company_id, category) DO UPDATE SET
                         discount_percent = excluded.discount_percent,
                         updated_at = CURRENT_TIMESTAMP;
-                """, (str(uuid.uuid4()), company_id, cat, pct))
-                updated[cat] = pct
+                """, (str(uuid.uuid4()), company_id, clean_cat, pct))
+                updated[clean_cat] = pct
             conn.commit()
         logger.info(f"Customer category discounts updated for company {company_id}: {updated}")
         return self.get_customer_category_discounts(company_id)
@@ -1383,19 +1690,20 @@ class BillingService:
         4. Caps discount between 0.0% and 100.0%.
         """
         if manual_discount_percent is not None and float(manual_discount_percent) > 0.0:
-            return round(min(100.0, max(0.0, float(manual_discount_percent))), 2)
+            clamped = min(Decimal("100.00"), max(Decimal("0.00"), to_decimal(manual_discount_percent, "0")))
+            return float(round_money(clamped))
 
         rates = self.get_customer_category_discounts(company_id)
-        cat_rate = rates.get(customer_category, 0.0)
+        cat_rate = to_decimal(rates.get(customer_category, 0.0), "0")
 
-        daily_rate = 0.0
+        daily_rate = Decimal("0.00")
         if apply_daily_discount:
             daily_cfg = self.get_daily_discount(company_id, business_date=business_date)
             if daily_cfg and daily_cfg.get("is_active"):
-                daily_rate = float(daily_cfg.get("discount_percent") or 0.0)
+                daily_rate = to_decimal(daily_cfg.get("discount_percent") or 0.0, "0")
 
-        effective_rate = max(cat_rate, daily_rate)
-        return round(min(100.0, max(0.0, effective_rate)), 2)
+        effective_rate = min(Decimal("100.00"), max(Decimal("0.00"), max(cat_rate, daily_rate)))
+        return float(round_money(effective_rate))
 
     def get_today_sales_history(
         self,

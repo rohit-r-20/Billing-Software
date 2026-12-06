@@ -3,7 +3,7 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, pool, event
 from alembic import context
 
 # Prepend application root to sys.path
@@ -72,6 +72,13 @@ def run_migrations_online() -> None:
         url,
         poolclass=pool.NullPool,
     )
+
+    if "sqlite" in url:
+        @event.listens_for(connectable, "connect")
+        def set_sqlite_pragma(dbapi_connection, connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
 
     with connectable.connect() as connection:
         context.configure(

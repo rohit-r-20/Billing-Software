@@ -118,6 +118,7 @@ class HeaderManager {
     if (settingsBtn) {
       settingsBtn.innerHTML = window.getLucideIcon("settings", "", 16);
       settingsBtn.addEventListener("click", () => {
+        this.closeAllDropdowns();
         if (typeof window.showScreen === "function") {
           window.showScreen("view-configuration");
         } else if (typeof window.openModal === "function") {
@@ -347,7 +348,11 @@ class HeaderManager {
         this.closeAllDropdowns();
         if (act === "low-stock" && typeof window.openModal === "function") window.openModal("modal-low-stock");
         else if (act === "backup" && typeof window.openModal === "function") window.openModal("modal-backup");
-        else if (act === "reports" && typeof window.openModal === "function") window.openModal("modal-reports");
+        else if (act === "reports") {
+          if (typeof window.openReportsWorkspace === "function") window.openReportsWorkspace();
+          else if (typeof window.showScreen === "function") window.showScreen("view-reports");
+          else if (typeof window.openModal === "function") window.openModal("modal-reports");
+        }
       });
     });
 
@@ -397,7 +402,11 @@ class HeaderManager {
 
         userMenu.querySelector("#btn-user-settings")?.addEventListener("click", () => {
           this.closeAllDropdowns();
-          if (typeof window.openModal === "function") window.openModal("modal-config");
+          if (typeof window.showScreen === "function") {
+            window.showScreen("view-configuration");
+          } else if (typeof window.openModal === "function") {
+            window.openModal("modal-config");
+          }
         });
 
         userMenu.querySelector("#btn-user-shortcuts")?.addEventListener("click", () => {

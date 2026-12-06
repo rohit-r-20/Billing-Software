@@ -33,8 +33,8 @@ from services.inventory_service import inventory_service
 from services.database_migration_service import DatabaseMigrationService
 
 
-# Canonical test database URL for local PostgreSQL
-PG_TEST_URL = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL") or "postgresql+psycopg://dhvira@localhost:5432/alpha_billing_dev"
+# Canonical test database URL for local PostgreSQL (only active if TEST_DATABASE_URL is explicitly set)
+PG_TEST_URL = os.getenv("TEST_DATABASE_URL") or "postgresql+psycopg://dhvira@localhost:5432/alpha_billing_dev"
 
 
 @pytest.fixture(scope="session")

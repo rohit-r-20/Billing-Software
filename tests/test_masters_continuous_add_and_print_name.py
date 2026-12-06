@@ -208,7 +208,19 @@ def test_req6_req7_req8_continuous_add_workflow(web_view):
     name2 = f"CONT MASTER TWO {uid2}"
 
     # Step 1: Open Add Account Master
-    eval_js(web_view, "openAddAccountMaster();")
+    eval_js(web_view, """
+        window.alert = function(msg) { console.warn("ALERT_CALLED:", msg); };
+        if (!activeCompany && typeof companies !== 'undefined' && companies.length > 0) {
+            activeCompany = Object.assign({}, companies[0]);
+            sessionLowStockDismissed = true;
+            enterCompanyDashboard(companies[0]);
+            if (typeof closeLowStockAlertModal === 'function') closeLowStockAlertModal(false);
+        }
+        if (activeCompany && !activeCompany.id) {
+            activeCompany.id = activeCompany.code || 'COMP0001';
+        }
+        openAddAccountMaster();
+    """)
 
     # Step 2: Enter Master 1 and Save
     step1_res = eval_js(web_view, f"""
@@ -236,7 +248,7 @@ def test_req6_req7_req8_continuous_add_workflow(web_view):
 
     # Allow async DOM updates and focus
     loop = QEventLoop()
-    QTimer.singleShot(200, loop.quit)
+    QTimer.singleShot(1200, loop.quit)
     loop.exec_()
 
     # Verify form was reset and Name field has focus
@@ -298,7 +310,7 @@ def test_req6_req7_req8_continuous_add_workflow(web_view):
 
     # Allow async DOM updates
     loop = QEventLoop()
-    QTimer.singleShot(200, loop.quit)
+    QTimer.singleShot(1200, loop.quit)
     loop.exec_()
 
     # Step 4: Verify both masters were successfully saved to database

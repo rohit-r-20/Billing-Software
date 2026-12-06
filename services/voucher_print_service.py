@@ -157,9 +157,9 @@ class VoucherPrintService:
             except Exception as e:
                 logger.debug(f"Fast billing lookup note: {e}")
 
-        # 1. Try Traditional Database (SaleInvoice)
+        # 1. Try Traditional Database (SaleInvoice) read-only
         self._db_manager.ensure_initialized()
-        with self._db_manager.session_scope() as session:
+        with self._db_manager.read_session_scope() as session:
             stmt = select(SaleInvoice).where(
                 and_(
                     (SaleInvoice.company_id == company_id) |
@@ -237,6 +237,13 @@ class VoucherPrintService:
                 round_off = float(inv.round_off_amount)
                 grand_total = float(inv.grand_total)
 
+                from services.traditional_payment_service import TraditionalPaymentService
+                out_info = TraditionalPaymentService(self._db_manager).get_customer_invoice_outstanding(
+                    company_id=inv.company_id, invoice_id=inv.id, session=session
+                )
+                bal_due = float(out_info["outstanding_amount"])
+                amt_paid = max(0.0, grand_total - bal_due)
+
                 return {
                     "voucher_type": "sales_invoice",
                     "company_id": company_id,
@@ -256,8 +263,8 @@ class VoucherPrintService:
                     "customer_category": inv.customer_category or "Direct Customer",
                     "sale_type": inv.sale_type,
                     "payment_method": inv.payment_method or "CASH",
-                    "amount_paid": grand_total if (inv.status or "").upper() == "PAID" else 0.0,
-                    "balance_due": 0.0 if (inv.status or "").upper() == "PAID" else grand_total,
+                    "amount_paid": amt_paid,
+                    "balance_due": bal_due,
                     "narration": inv.narration or "",
                     "items": standardized_items,
                     "subtotal": subtotal,
@@ -289,7 +296,56 @@ class VoucherPrintService:
         voucher_id: str,
         billing_mode: str
     ) -> Dict[str, Any]:
-        """Retrieves actual committed Sales Return (Credit Note) from database."""
+        """Retrieves actual committed Sales Return (Credit Note) from the mode-isolated database."""
+        if billing_mode == "traditional":
+            from services.traditional_product_service import TraditionalProductService
+            tprod = TraditionalProductService(db_manager=self._db_manager)
+            ret = tprod.get_sales_return(company_id, voucher_id)
+            if not ret:
+                raise ValueError(f"Traditional Sales Return '{voucher_id}' not found for company '{company_id}'.")
+            comp_data = bill_layout_service.get_company_details(company_id)
+            items = []
+            for idx, it in enumerate(ret.get("items") or [], start=1):
+                items.append({
+                    "sn": idx,
+                    "item_name": it.get("item_name") or f"Return Item {idx}",
+                    "sku": it.get("sku") or "-",
+                    "hsn": it.get("hsn") or "-",
+                    "qty": float(it.get("quantity") or it.get("qty") or 0.0),
+                    "unit": it.get("unit") or "Pcs.",
+                    "rate": float(it.get("rate") or 0.0),
+                    "price": float(it.get("rate") or 0.0),
+                    "discount": 0.0,
+                    "taxable_amount": float(it.get("taxable_amount") or 0.0),
+                    "cgst": float(it.get("cgst_amount") or 0.0),
+                    "sgst": float(it.get("sgst_amount") or 0.0),
+                    "igst": float(it.get("igst_amount") or 0.0),
+                    "gst_rate": float(it.get("tax_rate") or 0.0),
+                    "tax_rate": float(it.get("tax_rate") or 0.0),
+                    "total": float(it.get("line_total") or 0.0),
+                    "line_total": float(it.get("line_total") or 0.0),
+                })
+            grand_total = float(ret.get("grand_total") or 0.0)
+            return {
+                "voucher_type": "sales_return",
+                "company_id": company_id,
+                "id": ret["id"],
+                "vch_no": ret.get("return_number") or ret.get("voucher_number") or ret["id"],
+                "voucher_number": ret.get("return_number") or ret.get("voucher_number") or ret["id"],
+                "vch_date": ret.get("return_date") or "",
+                "party_name": ret.get("party_name") or "Customer",
+                "reason": ret.get("reason") or "",
+                "items": items,
+                "subtotal": float(ret.get("taxable_amount") or 0.0),
+                "taxable_amount": float(ret.get("taxable_amount") or 0.0),
+                "cgst_amount": float(ret.get("cgst_amount") or 0.0),
+                "sgst_amount": float(ret.get("sgst_amount") or 0.0),
+                "igst_amount": float(ret.get("igst_amount") or 0.0),
+                "grand_total": grand_total,
+                "amount_in_words": amount_to_words_inr(grand_total),
+                **comp_data,
+            }
+
         from services.billing_service import billing_service
         with billing_service.db.get_connection() as conn:
             cursor = conn.cursor()
@@ -388,16 +444,21 @@ class VoucherPrintService:
         billing_mode: str
     ) -> Dict[str, Any]:
         """Retrieves actual committed Purchase Invoice record."""
-        from services.purchase_service import purchase_service
-        raw_vch = purchase_service.get_purchase_voucher_details(company_id, voucher_id)
-        if not raw_vch:
-            # Also try lookup by vch_no
-            with purchase_service.db.get_connection() as conn:
-                cur = conn.cursor()
-                cur.execute("SELECT id FROM purchase_vouchers WHERE company_id = ? AND vch_no = ?;", (company_id, voucher_id))
-                row = cur.fetchone()
-                if row:
-                    raw_vch = purchase_service.get_purchase_voucher_details(company_id, row[0])
+        if billing_mode == "traditional":
+            from services.traditional_product_service import TraditionalProductService
+            tprod = TraditionalProductService(db_manager=self._db_manager)
+            raw_vch = tprod.get_purchase_voucher_details(company_id, voucher_id)
+        else:
+            from services.purchase_service import purchase_service
+            raw_vch = purchase_service.get_purchase_voucher_details(company_id, voucher_id)
+            if not raw_vch:
+                # Also try lookup by vch_no
+                with purchase_service.db.get_connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute("SELECT id FROM purchase_vouchers WHERE company_id = ? AND vch_no = ?;", (company_id, voucher_id))
+                    row = cur.fetchone()
+                    if row:
+                        raw_vch = purchase_service.get_purchase_voucher_details(company_id, row[0])
 
         if not raw_vch:
             raise ValueError(f"Purchase Invoice with ID '{voucher_id}' not found for company '{company_id}'.")
@@ -484,6 +545,64 @@ class VoucherPrintService:
         billing_mode: str
     ) -> Dict[str, Any]:
         """Retrieves actual committed Purchase Return (Debit Note) record."""
+        if billing_mode == "traditional":
+            from services.traditional_product_service import TraditionalProductService
+            tprod = TraditionalProductService(db_manager=self._db_manager)
+            ret = tprod.get_purchase_return(company_id, voucher_id)
+            comp_data = bill_layout_service.get_company_details(company_id)
+            items = []
+            for idx, it in enumerate(ret.get("items") or [], start=1):
+                items.append({
+                    "sn": idx,
+                    "item_name": it.get("item_name") or f"Debit Item {idx}",
+                    "sku": "-",
+                    "hsn": "-",
+                    "barcode": "-",
+                    "qty": float(it.get("quantity") or 0.0),
+                    "unit": "Pcs.",
+                    "rate": float(it.get("purchase_rate") or 0.0),
+                    "price": float(it.get("purchase_rate") or 0.0),
+                    "discount": 0.0,
+                    "taxable_amount": float(it.get("taxable_amount") or 0.0),
+                    "cgst": float(it.get("cgst_amount") or 0.0),
+                    "sgst": float(it.get("sgst_amount") or 0.0),
+                    "igst": float(it.get("igst_amount") or 0.0),
+                    "gst_rate": float(it.get("tax_rate") or 0.0),
+                    "tax_rate": float(it.get("tax_rate") or 0.0),
+                    "total": float(it.get("line_total") or 0.0),
+                    "line_total": float(it.get("line_total") or 0.0),
+                })
+            grand_total = float(ret.get("grand_total") or 0.0)
+            return {
+                "voucher_type": "purchase_return",
+                "company_id": company_id,
+                "id": ret["id"],
+                "voucher_id": ret["id"],
+                "vch_no": ret["voucher_number"],
+                "voucher_number": ret["voucher_number"],
+                "vch_date": ret["return_date"],
+                "original_supplier_inv_no": "",
+                "original_voucher_id": ret.get("original_voucher_id") or "",
+                "reference_no": ret.get("original_voucher_id") or "-",
+                "reason": ret.get("reason") or "Debit Note / Purchase Return",
+                "party_name": ret.get("supplier_name") or "Supplier",
+                "supplier_name": ret.get("supplier_name") or "Supplier",
+                "party_gstin": "",
+                "party_address": "",
+                "party_state": comp_data.get("company_state") or "",
+                "items": items,
+                "subtotal": float(ret.get("taxable_amount") or 0.0),
+                "discount_total": 0.0,
+                "taxable_amount": float(ret.get("taxable_amount") or 0.0),
+                "cgst_amount": float(ret.get("cgst_amount") or 0.0),
+                "sgst_amount": float(ret.get("sgst_amount") or 0.0),
+                "igst_amount": float(ret.get("igst_amount") or 0.0),
+                "round_off": float(ret.get("round_off") or 0.0),
+                "grand_total": grand_total,
+                "amount_in_words": amount_to_words_inr(grand_total),
+                **comp_data,
+            }
+
         from services.purchase_service import purchase_service
         with purchase_service.db.get_connection() as conn:
             cursor = conn.cursor()

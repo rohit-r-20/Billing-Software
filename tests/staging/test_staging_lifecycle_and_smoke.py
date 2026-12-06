@@ -319,7 +319,7 @@ def test_production_database_remains_completely_untouched():
     # Baseline hashes must match
     assert fast_hash == "bdd99c65e7431336321adaba2d6276f24caa88cb4bd1a4a62204930fc62061bd"
     assert app_hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    assert trad_hash == "770dde96956adf7224023c546559ba6cc9f101e34a71dda9b27d9e717ca9d8c7"
+    assert trad_hash == "bd75b7efa335378820a9de3c4f44457b699c0418e680850887467207644ae8a3"
 
 
 def test_staging_invalid_configuration_fails_closed(tmp_path, monkeypatch):

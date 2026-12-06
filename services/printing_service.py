@@ -644,6 +644,257 @@ class PrintingService:
         return html
 
     @classmethod
+    def format_sales_invoice_html(
+        cls,
+        voucher_data: Dict[str, Any],
+        company_info: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Generates a printable A4 HTML GST Tax Invoice for a committed Traditional Sales Invoice."""
+        from html import escape as html_escape
+
+        c_info = company_info or {}
+        comp_name = html_escape(str(voucher_data.get("company_name") or c_info.get("name") or "ANTI-MATRIX ENTERPRISE").upper())
+        comp_address = html_escape(str(voucher_data.get("company_address") or c_info.get("address") or ""))
+        comp_gstin = html_escape(str(voucher_data.get("company_gstin") or c_info.get("gstin") or "N/A"))
+        comp_state = html_escape(str(voucher_data.get("company_state") or c_info.get("state") or "Tamilnadu"))
+
+        vch_no = html_escape(str(voucher_data.get("vch_no") or voucher_data.get("voucher_number") or "001"))
+        vch_date = html_escape(str(voucher_data.get("vch_date") or datetime.now().strftime("%d-%m-%Y")))
+        party_name = html_escape(str(voucher_data.get("party_name") or "CASH"))
+        sale_type = html_escape(str(voucher_data.get("sale_type") or "L/GST-18%"))
+        pay_mode = html_escape(str(voucher_data.get("payment_method") or "CASH"))
+        pay_status = html_escape(str(voucher_data.get("payment_status") or voucher_data.get("status") or "PAID"))
+        narration = html_escape(str(voucher_data.get("narration") or ""))
+
+        items = voucher_data.get("items") or []
+        rows_html = []
+        for idx, it in enumerate(items, start=1):
+            name = html_escape(str(it.get("item_name") or it.get("name") or "Item"))
+            hsn = html_escape(str(it.get("hsn") or "-"))
+            qty = float(it.get("qty") or it.get("quantity") or 0)
+            unit = html_escape(str(it.get("unit") or "Pcs."))
+            rate = float(it.get("rate") or it.get("price") or 0)
+            disc_pct = float(it.get("discount_percent") or 0)
+            taxable = float(it.get("taxable_amount") or it.get("amount") or (qty * rate))
+            tax_rate = float(it.get("tax_rate") or it.get("tax_rate_percent") or 0)
+            line_total = float(it.get("line_total") or taxable)
+            rows_html.append(
+                f"<tr>"
+                f"<td style='text-align:center;'>{idx}</td>"
+                f"<td>{name}</td>"
+                f"<td style='text-align:center;'>{hsn}</td>"
+                f"<td style='text-align:right;'>{qty:g}</td>"
+                f"<td style='text-align:center;'>{unit}</td>"
+                f"<td style='text-align:right;'>{rate:.2f}</td>"
+                f"<td style='text-align:right;'>{disc_pct:.1f}%</td>"
+                f"<td style='text-align:right;'>{taxable:.2f}</td>"
+                f"<td style='text-align:center;'>{tax_rate:g}%</td>"
+                f"<td style='text-align:right; font-weight:700;'>{line_total:.2f}</td>"
+                f"</tr>"
+            )
+
+        subtotal = float(voucher_data.get("taxable_amount") or voucher_data.get("subtotal") or 0)
+        cgst = float(voucher_data.get("cgst_amount") or 0)
+        sgst = float(voucher_data.get("sgst_amount") or 0)
+        igst = float(voucher_data.get("igst_amount") or 0)
+        round_off = float(voucher_data.get("round_off_amount") or voucher_data.get("round_off") or 0)
+        grand_total = float(voucher_data.get("grand_total") or 0)
+        words = html_escape(cls.number_to_indian_rupees(grand_total))
+
+        return f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>Tax Invoice {vch_no}</title>
+<style>
+  body {{ font-family: Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; font-size: 12px; }}
+  .inv-box {{ max-width: 820px; margin: auto; border: 1px solid #cbd5e1; padding: 20px; background: #fff; }}
+  .inv-hdr {{ text-align: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 14px; }}
+  .inv-meta {{ display: flex; justify-content: space-between; gap: 16px; margin-bottom: 14px; }}
+  .meta-box {{ flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 4px; }}
+  table {{ width: 100%; border-collapse: collapse; margin-bottom: 14px; }}
+  th {{ background: #1e3a8a; color: #fff; padding: 7px 6px; font-size: 11px; text-align: left; }}
+  td {{ border-bottom: 1px solid #e2e8f0; padding: 6px; font-size: 11px; }}
+  .totals-tbl {{ width: 290px; margin-left: auto; }}
+  .grand {{ background: #eff6ff; font-weight: 800; font-size: 13px; color: #1e3a8a; border-top: 2px solid #1e3a8a; }}
+</style>
+</head>
+<body>
+  <div class="inv-box">
+    <div class="inv-hdr">
+      <h2 style="margin:0; color:#1e3a8a;">{comp_name}</h2>
+      {f'<div style="color:#475569; margin-top:2px;">{comp_address}</div>' if comp_address else ''}
+      <div style="margin-top:3px; font-weight:700;">GSTIN: {comp_gstin} | State: {comp_state}</div>
+      <div style="margin-top:6px; display:inline-block; background:#1e3a8a; color:#fff; padding:3px 12px; border-radius:3px; font-weight:700;">TAX INVOICE</div>
+    </div>
+    <div class="inv-meta">
+      <div class="meta-box">
+        <div><b>Billed To:</b> {party_name}</div>
+        <div><b>Sale Type:</b> {sale_type}</div>
+        <div><b>Narration:</b> {narration or '-'}</div>
+      </div>
+      <div class="meta-box">
+        <div><b>Invoice No:</b> <span style="color:#1e3a8a; font-weight:800;">{vch_no}</span></div>
+        <div><b>Date:</b> {vch_date}</div>
+        <div><b>Payment Mode:</b> {pay_mode} ({pay_status})</div>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28px; text-align:center;">#</th>
+          <th>Item Description</th>
+          <th style="width:70px; text-align:center;">HSN</th>
+          <th style="width:55px; text-align:right;">Qty</th>
+          <th style="width:45px; text-align:center;">Unit</th>
+          <th style="width:75px; text-align:right;">Rate (₹)</th>
+          <th style="width:55px; text-align:right;">Disc %</th>
+          <th style="width:85px; text-align:right;">Taxable (₹)</th>
+          <th style="width:50px; text-align:center;">GST</th>
+          <th style="width:90px; text-align:right;">Total (₹)</th>
+        </tr>
+      </thead>
+      <tbody>{''.join(rows_html)}</tbody>
+    </table>
+    <table class="totals-tbl">
+      <tr><td>Taxable Value</td><td style="text-align:right;">₹ {subtotal:.2f}</td></tr>
+      {f'<tr><td>CGST</td><td style="text-align:right;">₹ {cgst:.2f}</td></tr><tr><td>SGST</td><td style="text-align:right;">₹ {sgst:.2f}</td></tr>' if (cgst > 0 or sgst > 0) else ''}
+      {f'<tr><td>IGST</td><td style="text-align:right;">₹ {igst:.2f}</td></tr>' if igst > 0 else ''}
+      <tr><td>Round Off</td><td style="text-align:right;">₹ {round_off:+.2f}</td></tr>
+      <tr class="grand"><td>Grand Total</td><td style="text-align:right;">₹ {grand_total:.2f}</td></tr>
+    </table>
+    <div style="font-size:11px; color:#334155;"><b>Amount in Words:</b> {words}</div>
+  </div>
+</body>
+</html>"""
+
+    @classmethod
+    def format_quotation_html(
+        cls,
+        quotation_data: Dict[str, Any],
+        company_info: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Generates a clean printable A4 HTML document for a Traditional Sales Quotation."""
+        from html import escape as html_escape
+
+        c_info = company_info or {}
+        comp_name = html_escape(str(quotation_data.get("company_name") or c_info.get("name") or "ANTI-MATRIX ENTERPRISE").upper())
+        comp_address = html_escape(str(quotation_data.get("company_address") or c_info.get("address") or ""))
+        comp_gstin = html_escape(str(quotation_data.get("company_gstin") or c_info.get("gstin") or "N/A"))
+        comp_state = html_escape(str(quotation_data.get("company_state") or c_info.get("state") or "Tamilnadu"))
+
+        q_no = html_escape(str(quotation_data.get("quotation_number") or quotation_data.get("vch_no") or "QTN-000001"))
+        q_date = html_escape(str(quotation_data.get("quotation_date") or datetime.now().strftime("%Y-%m-%d")))
+        valid_until = html_escape(str(quotation_data.get("valid_until") or "-"))
+        party_name = html_escape(str(quotation_data.get("party_name") or "CASH"))
+        sale_type = html_escape(str(quotation_data.get("sale_type") or "L/GST-18%"))
+        status = html_escape(str(quotation_data.get("status") or "DRAFT"))
+        pay_terms = html_escape(str(quotation_data.get("payment_terms") or "CASH"))
+        narration = html_escape(str(quotation_data.get("narration") or ""))
+
+        items = quotation_data.get("items") or []
+        rows_html = []
+        for idx, it in enumerate(items, start=1):
+            name = html_escape(str(it.get("item_name") or it.get("name") or "Item"))
+            hsn = html_escape(str(it.get("hsn") or "-"))
+            qty = float(it.get("qty") or it.get("quantity") or 0)
+            unit = html_escape(str(it.get("unit") or "Pcs."))
+            rate = float(it.get("rate") or it.get("price") or 0)
+            disc_pct = float(it.get("discount_percent") or 0)
+            taxable = float(it.get("taxable_amount") or it.get("amount") or (qty * rate))
+            tax_rate = float(it.get("tax_rate") or 0)
+            line_total = float(it.get("line_total") or taxable)
+            rows_html.append(
+                f"<tr>"
+                f"<td style='text-align:center;'>{idx}</td>"
+                f"<td>{name}</td>"
+                f"<td style='text-align:center;'>{hsn}</td>"
+                f"<td style='text-align:right;'>{qty:g}</td>"
+                f"<td style='text-align:center;'>{unit}</td>"
+                f"<td style='text-align:right;'>{rate:.2f}</td>"
+                f"<td style='text-align:right;'>{disc_pct:.1f}%</td>"
+                f"<td style='text-align:right;'>{taxable:.2f}</td>"
+                f"<td style='text-align:center;'>{tax_rate:g}%</td>"
+                f"<td style='text-align:right; font-weight:700;'>{line_total:.2f}</td>"
+                f"</tr>"
+            )
+
+        subtotal = float(quotation_data.get("taxable_amount") or quotation_data.get("subtotal") or 0)
+        cgst = float(quotation_data.get("cgst_amount") or 0)
+        sgst = float(quotation_data.get("sgst_amount") or 0)
+        igst = float(quotation_data.get("igst_amount") or 0)
+        round_off = float(quotation_data.get("round_off_amount") or quotation_data.get("round_off") or 0)
+        grand_total = float(quotation_data.get("grand_total") or 0)
+        words = html_escape(cls.number_to_indian_rupees(grand_total))
+
+        return f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>Quotation {q_no}</title>
+<style>
+  body {{ font-family: Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; font-size: 12px; }}
+  .q-box {{ max-width: 820px; margin: auto; border: 1px solid #cbd5e1; padding: 20px; background: #fff; }}
+  .q-hdr {{ text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 10px; margin-bottom: 14px; }}
+  .q-meta {{ display: flex; justify-content: space-between; gap: 16px; margin-bottom: 14px; }}
+  .meta-box {{ flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 4px; }}
+  table {{ width: 100%; border-collapse: collapse; margin-bottom: 14px; }}
+  th {{ background: #0f766e; color: #fff; padding: 7px 6px; font-size: 11px; text-align: left; }}
+  td {{ border-bottom: 1px solid #e2e8f0; padding: 6px; font-size: 11px; }}
+  .totals-tbl {{ width: 290px; margin-left: auto; }}
+  .grand {{ background: #f0fdfa; font-weight: 800; font-size: 13px; color: #0f766e; border-top: 2px solid #0f766e; }}
+</style>
+</head>
+<body>
+  <div class="q-box">
+    <div class="q-hdr">
+      <h2 style="margin:0; color:#0f766e;">{comp_name}</h2>
+      {f'<div style="color:#475569; margin-top:2px;">{comp_address}</div>' if comp_address else ''}
+      <div style="margin-top:3px; font-weight:700;">GSTIN: {comp_gstin} | State: {comp_state}</div>
+      <div style="margin-top:6px; display:inline-block; background:#0f766e; color:#fff; padding:3px 14px; border-radius:3px; font-weight:700;">SALES QUOTATION (ESTIMATE)</div>
+    </div>
+    <div class="q-meta">
+      <div class="meta-box">
+        <div><b>Prepared For:</b> {party_name}</div>
+        <div><b>Tax / Sale Type:</b> {sale_type}</div>
+        <div><b>Proposed Payment Terms:</b> {pay_terms}</div>
+      </div>
+      <div class="meta-box">
+        <div><b>Quotation No:</b> <span style="color:#0f766e; font-weight:800;">{q_no}</span></div>
+        <div><b>Date:</b> {q_date} | <b>Valid Until:</b> {valid_until}</div>
+        <div><b>Status:</b> {status}</div>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28px; text-align:center;">#</th>
+          <th>Item Description</th>
+          <th style="width:70px; text-align:center;">HSN</th>
+          <th style="width:55px; text-align:right;">Qty</th>
+          <th style="width:45px; text-align:center;">Unit</th>
+          <th style="width:75px; text-align:right;">Rate (₹)</th>
+          <th style="width:55px; text-align:right;">Disc %</th>
+          <th style="width:85px; text-align:right;">Taxable (₹)</th>
+          <th style="width:50px; text-align:center;">GST</th>
+          <th style="width:90px; text-align:right;">Total (₹)</th>
+        </tr>
+      </thead>
+      <tbody>{''.join(rows_html)}</tbody>
+    </table>
+    <table class="totals-tbl">
+      <tr><td>Taxable Value</td><td style="text-align:right;">₹ {subtotal:.2f}</td></tr>
+      {f'<tr><td>CGST</td><td style="text-align:right;">₹ {cgst:.2f}</td></tr><tr><td>SGST</td><td style="text-align:right;">₹ {sgst:.2f}</td></tr>' if (cgst > 0 or sgst > 0) else ''}
+      {f'<tr><td>IGST</td><td style="text-align:right;">₹ {igst:.2f}</td></tr>' if igst > 0 else ''}
+      <tr><td>Round Off</td><td style="text-align:right;">₹ {round_off:+.2f}</td></tr>
+      <tr class="grand"><td>Estimated Total</td><td style="text-align:right;">₹ {grand_total:.2f}</td></tr>
+    </table>
+    <div style="font-size:11px; color:#334155;"><b>Estimated Amount in Words:</b> {words}</div>
+    {f'<div style="font-size:11px; color:#475569; margin-top:6px;"><b>Notes:</b> {narration}</div>' if narration else ''}
+    <div style="font-size:10px; color:#64748b; margin-top:10px; border-top:1px dashed #cbd5e1; padding-top:6px;">
+      This is a commercial Quotation only and not a Tax Invoice. Stock and accounting entries occur only after acceptance and conversion to a Sales Bill.
+    </div>
+  </div>
+</body>
+</html>"""
+
+    @classmethod
     def generate_pdf_purchase_voucher(
         cls,
         voucher_data: Dict[str, Any],
@@ -957,6 +1208,266 @@ class PrintingService:
 
         doc.build(elements)
         logger.info(f"Purchase voucher PDF generated at {output_path}")
+        return output_path
+
+    @classmethod
+    def generate_pdf_quotation(
+        cls,
+        quotation_data: Dict[str, Any],
+        output_path: Path,
+        company_info: Optional[Dict[str, Any]] = None,
+        paper_format: str = "A4",
+    ) -> Path:
+        """
+        Generates an A4/A5 Sales Quotation / Estimate PDF using ReportLab.
+        Completely isolated from Purchase Voucher state or Fast Billing.
+        """
+        from xml.sax.saxutils import escape as xml_escape
+        from reportlab.lib.pagesizes import A4, A5
+        from reportlab.lib import colors
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        fmt = str(paper_format or "A4").strip().upper()
+        page_size = A5 if fmt == "A5" else A4
+        margin = 20 if fmt == "A5" else 30
+
+        doc = SimpleDocTemplate(
+            str(output_path),
+            pagesize=page_size,
+            rightMargin=margin,
+            leftMargin=margin,
+            topMargin=margin,
+            bottomMargin=margin,
+        )
+        styles = getSampleStyleSheet()
+        elements = []
+
+        c_info = company_info or {}
+        comp_name = str(quotation_data.get("company_name") or c_info.get("name") or "ANTI-MATRIX ENTERPRISE")
+        comp_gstin = str(quotation_data.get("company_gstin") or c_info.get("gstin") or "N/A")
+        comp_addr = str(quotation_data.get("company_address") or c_info.get("address") or "")
+        comp_phone = str(quotation_data.get("company_phone") or c_info.get("phone") or "")
+        comp_email = str(quotation_data.get("company_email") or c_info.get("email") or "")
+        comp_state = str(quotation_data.get("company_state") or c_info.get("state") or "Tamilnadu")
+
+        q_no = str(quotation_data.get("quotation_number") or quotation_data.get("vch_no") or "QTN-000001")
+        q_date = str(quotation_data.get("quotation_date") or datetime.now().strftime("%Y-%m-%d"))
+        valid_until = str(quotation_data.get("valid_until") or "-")
+        party_name = str(quotation_data.get("party_name") or "CASH")
+        sale_type = str(quotation_data.get("sale_type") or "L/GST-18%")
+        status = str(quotation_data.get("status") or "DRAFT")
+        pay_terms = str(quotation_data.get("payment_terms") or "CASH")
+        narration = str(quotation_data.get("narration") or "")
+
+        title_style = ParagraphStyle(
+            "QtnDocTitle",
+            parent=styles["Heading1"],
+            fontSize=13,
+            leading=16,
+            textColor=colors.HexColor("#0f766e"),
+            alignment=1,
+            fontName="Helvetica-Bold",
+        )
+        comp_title_style = ParagraphStyle(
+            "QtnCompTitle",
+            parent=styles["Normal"],
+            fontSize=11,
+            leading=14,
+            textColor=colors.HexColor("#0f172a"),
+            alignment=1,
+            fontName="Helvetica-Bold",
+        )
+        comp_sub_style = ParagraphStyle(
+            "QtnCompSub",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=11,
+            textColor=colors.HexColor("#475569"),
+            alignment=1,
+        )
+        meta_cell_style = ParagraphStyle(
+            "QtnMetaCell",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=11,
+            textColor=colors.HexColor("#1e293b"),
+        )
+        item_desc_style = ParagraphStyle(
+            "QtnItemDesc",
+            parent=styles["Normal"],
+            fontSize=7.5,
+            leading=10,
+            textColor=colors.HexColor("#0f172a"),
+        )
+
+        elements.append(Paragraph("SALES QUOTATION / ESTIMATE", title_style))
+        elements.append(Paragraph(f"<b>{xml_escape(comp_name.upper())}</b>", comp_title_style))
+
+        comp_meta_parts = []
+        if comp_addr:
+            comp_meta_parts.append(xml_escape(comp_addr))
+        if comp_phone:
+            comp_meta_parts.append(f"Phone: {xml_escape(comp_phone)}")
+        if comp_email:
+            comp_meta_parts.append(f"Email: {xml_escape(comp_email)}")
+        if comp_gstin:
+            comp_meta_parts.append(f"GSTIN: <b>{xml_escape(comp_gstin)}</b>")
+        if comp_state:
+            comp_meta_parts.append(f"State: {xml_escape(comp_state)}")
+        if comp_meta_parts:
+            elements.append(Paragraph(" | ".join(comp_meta_parts), comp_sub_style))
+        elements.append(Spacer(1, 8))
+
+        left_meta_html = (
+            f"<b>Quotation No:</b> <font color='#0f766e'><b>{xml_escape(q_no)}</b></font><br/>"
+            f"<b>Quotation Date:</b> {xml_escape(q_date)}<br/>"
+            f"<b>Valid Until:</b> {xml_escape(valid_until)}<br/>"
+            f"<b>Status:</b> {xml_escape(status)}"
+        )
+        right_meta_html = (
+            f"<b>Customer / Party:</b> <b>{xml_escape(party_name)}</b><br/>"
+            f"<b>Sale Type / GST:</b> {xml_escape(sale_type)}<br/>"
+            f"<b>Payment Terms:</b> {xml_escape(pay_terms)}"
+        )
+
+        avail_w = float(page_size[0] - (2 * margin))
+        half_w = avail_w / 2.0
+        meta_table = Table(
+            [[Paragraph(left_meta_html, meta_cell_style), Paragraph(right_meta_html, meta_cell_style)]],
+            colWidths=[half_w, half_w],
+        )
+        meta_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+            ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("PADDING", (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(meta_table)
+        elements.append(Spacer(1, 8))
+
+        scale = avail_w / 535.0
+        col_widths = [w * scale for w in (22, 165, 45, 36, 32, 52, 36, 55, 36, 56)]
+        headers = ["#", "Item Description", "HSN", "Qty", "Unit", "Rate (Rs.)", "Disc %", "Taxable", "GST %", "Total (Rs.)"]
+        table_rows = [headers]
+
+        items = quotation_data.get("items") or []
+        for idx, it in enumerate(items, start=1):
+            name = str(it.get("item_name") or it.get("name") or f"Item {idx}")
+            hsn = str(it.get("hsn") or "-")
+            qty = float(it.get("qty") or it.get("quantity") or 0.0)
+            unit = str(it.get("unit") or "Pcs.")
+            rate = float(it.get("rate") or it.get("price") or 0.0)
+            disc_pct = float(it.get("discount_percent") or 0.0)
+            taxable = float(it.get("taxable_amount") or it.get("amount") or (qty * rate))
+            tax_rate = float(it.get("tax_rate") or 0.0)
+            line_tot = float(it.get("line_total") or taxable)
+
+            table_rows.append([
+                str(idx),
+                Paragraph(f"<b>{xml_escape(name)}</b>", item_desc_style),
+                xml_escape(hsn),
+                f"{qty:g}",
+                xml_escape(unit),
+                f"{rate:.2f}",
+                f"{disc_pct:.1f}%",
+                f"{taxable:.2f}",
+                f"{tax_rate:g}%",
+                f"{line_tot:.2f}",
+            ])
+
+        items_table = Table(table_rows, colWidths=col_widths, repeatRows=1)
+        items_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f766e")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+            ("ALIGN", (0, 0), (-1, 0), "CENTER"),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+            ("TOPPADDING", (0, 0), (-1, 0), 4),
+            ("ALIGN", (0, 1), (0, -1), "CENTER"),
+            ("ALIGN", (2, 1), (2, -1), "CENTER"),
+            ("ALIGN", (3, 1), (3, -1), "RIGHT"),
+            ("ALIGN", (4, 1), (4, -1), "CENTER"),
+            ("ALIGN", (5, 1), (7, -1), "RIGHT"),
+            ("ALIGN", (8, 1), (8, -1), "CENTER"),
+            ("ALIGN", (9, 1), (9, -1), "RIGHT"),
+            ("FONTSIZE", (0, 1), (-1, -1), 7.5),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("PADDING", (0, 1), (-1, -1), 3),
+        ]))
+        elements.append(items_table)
+        elements.append(Spacer(1, 8))
+
+        subtotal = float(quotation_data.get("taxable_amount") or quotation_data.get("subtotal") or 0.0)
+        cgst = float(quotation_data.get("cgst_amount") or 0.0)
+        sgst = float(quotation_data.get("sgst_amount") or 0.0)
+        igst = float(quotation_data.get("igst_amount") or 0.0)
+        round_off = float(quotation_data.get("round_off_amount") or quotation_data.get("round_off") or 0.0)
+        grand_total = float(quotation_data.get("grand_total") or 0.0)
+        words = cls.number_to_indian_rupees(grand_total)
+
+        left_parts = [f"<b>Estimate Value (In Words):</b><br/>{xml_escape(words)}"]
+        if narration:
+            left_parts.append(f"<br/><b>Terms / Narration:</b> {xml_escape(narration)}")
+        left_parts.append(
+            "<br/><br/><font size=6.5 color='#64748b'>Note: This is an estimate / quotation, not a tax invoice.</font>"
+        )
+        left_p = Paragraph("<br/>".join(left_parts), meta_cell_style)
+
+        right_rows = [["Taxable Subtotal:", f"Rs. {subtotal:.2f}"]]
+        if cgst > 0 or sgst > 0:
+            right_rows.append(["CGST:", f"Rs. {cgst:.2f}"])
+            right_rows.append(["SGST:", f"Rs. {sgst:.2f}"])
+        if igst > 0:
+            right_rows.append(["IGST:", f"Rs. {igst:.2f}"])
+        if round_off != 0.0:
+            right_rows.append(["Round Off:", f"{round_off:+.2f}"])
+        right_rows.append(["GRAND TOTAL:", f"Rs. {grand_total:.2f}"])
+
+        r_w = 210.0 * scale
+        l_w = avail_w - r_w
+        right_tbl = Table(right_rows, colWidths=[r_w * 0.5, r_w * 0.5])
+        right_tbl.setStyle(TableStyle([
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (0, 0), (0, -1), "LEFT"),
+            ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+            ("PADDING", (0, 0), (-1, -1), 2.5),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, -1), (-1, -1), 9.5),
+            ("TEXTCOLOR", (0, -1), (-1, -1), colors.HexColor("#0f766e")),
+            ("LINEBELOW", (0, -1), (-1, -1), 1.5, colors.HexColor("#0f766e")),
+            ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+        ]))
+
+        summary_tbl = Table([[left_p, right_tbl]], colWidths=[l_w, r_w])
+        summary_tbl.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("PADDING", (0, 0), (-1, -1), 4),
+            ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+        ]))
+
+        sig_tbl = Table(
+            [[
+                Paragraph("<b>Customer Confirmation:</b><br/><br/><br/>___________________________", meta_cell_style),
+                Paragraph(
+                    f"<b>For {xml_escape(comp_name)}:</b><br/><br/><br/>___________________________<br/>Authorized Signatory",
+                    ParagraphStyle("QtnSigRight", parent=meta_cell_style, alignment=2),
+                ),
+            ]],
+            colWidths=[half_w, half_w],
+        )
+        sig_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("PADDING", (0, 0), (-1, -1), 6)]))
+
+        elements.append(KeepTogether([summary_tbl, Spacer(1, 14), sig_tbl]))
+        doc.build(elements)
+        logger.info(f"Quotation PDF generated at {output_path}")
         return output_path
 
 

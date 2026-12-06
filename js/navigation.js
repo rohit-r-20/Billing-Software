@@ -62,6 +62,13 @@ const PRIMARY_NAV_CONFIG = [
         ]
       },
       { 
+        id: "sub-admin-supplier-master", 
+        label: "Supplier Master", 
+        icon: "truck", 
+        action: "open-view", 
+        targetView: "view-supplier-master" 
+      },
+      { 
         id: "sub-admin-configuration", 
         label: "Configuration", 
         icon: "settings", 
@@ -100,8 +107,8 @@ const PRIMARY_NAV_CONFIG = [
         id: "sub-admin-data-export-import", 
         label: "Data Export Import", 
         icon: "arrowUpDown", 
-        action: "open-modal", 
-        modalId: "modal-data-migration" 
+        action: "open-view", 
+        targetView: "view-data-migration-centre" 
       },
       { 
         id: "sub-admin-misc-data-entry", 
@@ -139,6 +146,18 @@ const PRIMARY_NAV_CONFIG = [
           { id: "sub-sales-list", label: "List", action: "open-view", targetView: "view-sales-list", icon: "list" }
         ]
       },
+      {
+        id: "sub-tx-quotation",
+        label: "Quotation / Estimate",
+        icon: "fileText",
+        action: "open-view",
+        targetView: "view-quotation-entry",
+        expandable: true,
+        children: [
+          { id: "sub-qtn-add", label: "New Quotation", action: "open-view", targetView: "view-quotation-entry", icon: "plusCircle" },
+          { id: "sub-qtn-list", label: "Quotations List", action: "open-view", targetView: "view-quotation-list", icon: "list" }
+        ]
+      },
       { 
         id: "sub-tx-purchase", 
         label: "Purchase", 
@@ -156,15 +175,15 @@ const PRIMARY_NAV_CONFIG = [
         id: "sub-tx-sales-return", 
         label: "Sales Return (Cr. Note)", 
         icon: "rotateCcw", 
-        action: "open-modal", 
-        modalId: "modal-sales-return" 
+        action: "open-view", 
+        targetView: "view-sales-return" 
       },
       { 
         id: "sub-tx-purchase-return", 
         label: "Purchase Return (Dr. Note)", 
         icon: "rotateCw", 
-        action: "open-modal", 
-        modalId: "modal-purchase-return" 
+        action: "open-view", 
+        targetView: "view-purchase-return" 
       },
       { 
         id: "sub-tx-payment", 
@@ -175,6 +194,7 @@ const PRIMARY_NAV_CONFIG = [
         expandable: true,
         children: [
           { id: "sub-pmt-add", label: "Add", action: "open-view", targetView: "view-supplier-payment", icon: "plusCircle" },
+          { id: "sub-pmt-modify", label: "Modify", action: "open-modal", modalId: "view-select-payment-modify", icon: "edit3" },
           { id: "sub-pmt-list", label: "List", action: "open-view", targetView: "view-payment-list", icon: "list" }
         ],
         info: "Vendor & Expense Payment Voucher" 
@@ -188,6 +208,7 @@ const PRIMARY_NAV_CONFIG = [
         expandable: true,
         children: [
           { id: "sub-rct-add", label: "Add", action: "open-view", targetView: "view-customer-receipt", icon: "plusCircle" },
+          { id: "sub-rct-modify", label: "Modify", action: "open-modal", modalId: "view-select-receipt-modify", icon: "edit3" },
           { id: "sub-rct-list", label: "List", action: "open-view", targetView: "view-receipt-list", icon: "list" }
         ],
         info: "Customer Collection & Receipt Voucher" 
@@ -242,8 +263,8 @@ const PRIMARY_NAV_CONFIG = [
         id: "sub-tx-gst-misc", 
         label: "GST Misc. Utilities", 
         icon: "percent", 
-        action: "open-modal", 
-        modalId: "modal-reports", 
+        action: "open-view", 
+        targetView: "view-reports", 
         info: "GST Returns & Tax Utility Tools" 
       }
     ]
@@ -259,11 +280,12 @@ const PRIMARY_NAV_CONFIG = [
       { id: "sub-disp-daybook", label: "Financial Day Book", action: "open-view", targetView: "view-day-book", icon: "bookOpen" },
       { id: "sub-disp-trial-balance", label: "Trial Balance (Double-Entry)", action: "open-view", targetView: "view-day-book", icon: "fileSpreadsheet" },
       { id: "sub-disp-cust-outstanding", label: "Accounts Receivable (Debtors)", action: "open-view", targetView: "view-customer-outstanding", icon: "wallet" },
+      { id: "sub-disp-collections", label: "Collections & Follow-up", action: "open-view", targetView: "view-collections", icon: "clipboardCheck" },
       { id: "sub-disp-supp-outstanding", label: "Accounts Payable (Creditors)", action: "open-view", targetView: "view-supplier-outstanding", icon: "creditCard" },
       { id: "sub-disp-reconciliation", label: "Financial Reconciliation & Audit", action: "open-view", targetView: "view-reconciliation-dashboard", icon: "clipboardCheck" },
       { id: "sub-disp-stock", label: "Stock Valuation & WAC Status", action: "open-view", targetView: "view-stock-summary", icon: "package" },
       { id: "sub-disp-low-stock", label: "Low-Stock Alerts & Warnings", action: "open-modal", modalId: "modal-low-stock", icon: "bell" },
-      { id: "sub-disp-gst", label: "GST Reports & Daily Summary", action: "open-modal", modalId: "modal-reports", icon: "percent" }
+      { id: "sub-disp-gst", label: "GST Reports & Daily Summary", action: "open-view", targetView: "view-reports", icon: "percent" }
     ]
   },
 
@@ -630,6 +652,90 @@ class SidebarNavigationManager {
       if (typeof window.showScreen === "function") {
         window.showScreen("view-login");
       }
+      return;
+    }
+
+    if (sub.id === "sub-mast-add" && typeof window.openAddAccountMaster === "function") {
+      window.openAddAccountMaster();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-mast-modify" && typeof window.openModifyAccountMaster === "function") {
+      window.openModifyAccountMaster();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-mast-list" && typeof window.openAccountMasterList === "function") {
+      window.openAccountMasterList();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-item-add" && typeof window.openAddProductMaster === "function") {
+      window.openAddProductMaster();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-item-modify" && typeof window.openModifyItemMaster === "function") {
+      window.openModifyItemMaster();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-item-list" && typeof window.openProductsListView === "function") {
+      window.openProductsListView();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-sales-modify" && typeof window.openModifySaleInvoice === "function") {
+      window.openModifySaleInvoice();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-pur-modify" && typeof window.openModifyPurchaseVoucher === "function") {
+      window.openModifyPurchaseVoucher();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-rct-modify" && typeof window.openModifyCustomerReceipt === "function") {
+      window.openModifyCustomerReceipt();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-pmt-modify" && typeof window.openModifySupplierPayment === "function") {
+      window.openModifySupplierPayment();
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-admin-supplier-master") {
+      if (typeof window.showScreen === "function") {
+        window.showScreen("view-supplier-master");
+      }
+      if (typeof window.renderSupplierMaster === "function") {
+        window.renderSupplierMaster();
+      }
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-admin-configuration") {
+      if (typeof window.showScreen === "function") {
+        window.showScreen("view-configuration");
+      }
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-tx-sales-return") {
+      if (typeof window.showScreen === "function") {
+        window.showScreen("view-sales-return");
+      }
+      if (typeof window.openSalesReturnWorkspace === "function") {
+        window.openSalesReturnWorkspace();
+      }
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-tx-purchase-return") {
+      if (typeof window.showScreen === "function") {
+        window.showScreen("view-purchase-return");
+      }
+      if (typeof window.openPurchaseReturnWorkspace === "function") {
+        window.openPurchaseReturnWorkspace();
+      }
+      this.updateBreadcrumb(sub.label);
+      return;
+    } else if (sub.id === "sub-disp-gst" || sub.id === "sub-tx-gst-misc") {
+      if (typeof window.showScreen === "function") {
+        window.showScreen("view-reports");
+      }
+      if (typeof window.openReportsWorkspace === "function") {
+        window.openReportsWorkspace(sub.id === "sub-tx-gst-misc" ? "gst_summary" : "daily_sales");
+      }
+      this.updateBreadcrumb(sub.label);
       return;
     }
 

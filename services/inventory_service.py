@@ -20,7 +20,7 @@ _ALERTS_CACHE_TTL: float = 30.0  # seconds
 def invalidate_alerts_cache(company_id: Optional[str] = None):
     """Invalidates the in-memory alerts cache for a company or globally when inventory movements occur."""
     if company_id:
-        keys_to_del = [k for k in _ALERTS_CACHE if k[0] == company_id]
+        keys_to_del = [k for k in list(_ALERTS_CACHE.keys()) if company_id in k or (isinstance(k, tuple) and k[0] == company_id)]
         for k in keys_to_del:
             _ALERTS_CACHE.pop(k, None)
     else:

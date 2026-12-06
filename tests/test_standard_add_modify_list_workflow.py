@@ -351,6 +351,7 @@ def test_criterion_8_sales_invoice_cannot_be_deleted():
 
     # 8.2 WebBridge slot returns permission error
     bridge = BackendBridge()
+    bridge.authenticateUser("COMP0001", "A", "a")
     res_raw = bridge.deleteSaleInvoice(COMPANY_ID, "VCH-0001")
     res = json.loads(res_raw)
     assert res["success"] is False
@@ -434,9 +435,9 @@ def test_criterion_10_unrelated_modules_unaffected():
     comp = next(s for s in nav_config if s["id"] == "company")
     assert [sub["label"] for sub in comp["submenus"]] == ["Edit Company", "Close Company"]
 
-    # Administration submenus: exactly 10
+    # Administration submenus: exactly 11 (including Supplier Master)
     admin = next(s for s in nav_config if s["id"] == "administration")
-    assert len(admin["submenus"]) == 10
+    assert len(admin["submenus"]) == 11
 
     # Verify untouched administration sections exist
     admin_labels = [s["label"] for s in admin["submenus"]]

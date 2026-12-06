@@ -50,18 +50,18 @@ _RAW_ENV = (os.getenv("APP_ENV") or os.getenv("DATABASE_ENV") or "").strip().low
 if _RAW_ENV == "staging":
     # In staging, strictly isolate from production .env
     if (_BASE_DIR / ".env.staging").exists():
-        load_dotenv(_BASE_DIR / ".env.staging", override=True)
+        load_dotenv(_BASE_DIR / ".env.staging", override=False)
 elif _RAW_ENV == "testing":
     # In testing, strictly isolate from production .env
     if (_BASE_DIR / ".env.testing").exists():
-        load_dotenv(_BASE_DIR / ".env.testing", override=True)
+        load_dotenv(_BASE_DIR / ".env.testing", override=False)
 else:
     # Development or production default
     load_dotenv(_BASE_DIR / ".env")
     # If .env itself specifies APP_ENV=staging, switch and load .env.staging
     _DETECTED_ENV = (os.getenv("APP_ENV") or os.getenv("DATABASE_ENV") or "").strip().lower()
     if _DETECTED_ENV == "staging" and (_BASE_DIR / ".env.staging").exists():
-        load_dotenv(_BASE_DIR / ".env.staging", override=True)
+        load_dotenv(_BASE_DIR / ".env.staging", override=False)
 
 
 class AppConfig:
@@ -182,8 +182,9 @@ class AppConfig:
         Retrieves the canonical database connection string for Fast Billing.
         Prioritizes STAGING_DATABASE_URL in staging mode,
         then DATABASE_URL (12-factor / Supabase / standard PostgreSQL),
-        then SUPABASE_DATABASE_URL, then legacy ANTI_MATRIX_DATABASE_URL,
-        falling back to profile-specific local SQLite if no PostgreSQL URL is configured.
+        falling back to profile-specific local SQLite in development.
+        In production mode only, supports legacy fallback to SUPABASE_DATABASE_URL
+        and ANTI_MATRIX_DATABASE_URL if DATABASE_URL is not explicitly set.
         """
         if cls.is_staging():
             staging_url = os.getenv("STAGING_DATABASE_URL")
@@ -194,22 +195,25 @@ class AppConfig:
                 return url.strip()
             return f"sqlite:///{cls.get_database_path()}"
 
-        # 1. Standard DATABASE_URL
+        # 1. Explicit DATABASE_URL (highest priority in all non-staging profiles)
         url = os.getenv("DATABASE_URL")
         if url and url.strip():
             return url.strip()
 
-        # 2. Supabase specific variable
-        supabase_url = os.getenv("SUPABASE_DATABASE_URL")
-        if supabase_url and supabase_url.strip():
-            return supabase_url.strip()
+        # 2. Production-only legacy fallbacks: In production, preserve backwards
+        # compatibility if DATABASE_URL is not set.
+        if cls.is_production():
+            supabase_url = os.getenv("SUPABASE_DATABASE_URL")
+            if supabase_url and supabase_url.strip():
+                return supabase_url.strip()
 
-        # 3. Legacy ANTI_MATRIX_DATABASE_URL
-        legacy_url = os.getenv("ANTI_MATRIX_DATABASE_URL")
-        if legacy_url and legacy_url.strip():
-            return legacy_url.strip()
+            legacy_url = os.getenv("ANTI_MATRIX_DATABASE_URL")
+            if legacy_url and legacy_url.strip():
+                return legacy_url.strip()
 
-        # 4. Profile-aware SQLite fallback
+        # 3. Development / testing / default: Resolve safely to local SQLite.
+        # SUPABASE_DATABASE_URL or ANTI_MATRIX_DATABASE_URL alone must NEVER
+        # silently activate a remote connection in development without explicit DATABASE_URL opt-in.
         return f"sqlite:///{cls.get_database_path()}"
 
     @classmethod

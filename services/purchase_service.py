@@ -13,13 +13,13 @@ from db.database import db_manager, DatabaseManager
 from services.supplier_service import SupplierService
 from services.inventory_service import InventoryService
 from services.company_service import resolve_cached_company_id, get_cached_default_branch_id
-from services.tax_service import tax_service
+from services.tax_service import tax_service, to_decimal, round_money, round_rupee
 from services.voucher_numbering_service import voucher_numbering_service
 from core.logging_config import logger
 
 
 def round_cur(val: float) -> float:
-    return float(Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return float(round_money(val))
 
 
 def _sanitize_record(row: Any) -> Any:
@@ -54,14 +54,21 @@ class PurchaseService:
     def _get_db_and_company_id(self, company_id: Optional[str]) -> Tuple[DatabaseManager, str, bool]:
         """
         Resolves the appropriate DatabaseManager, canonical UUID, and traditional mode boolean for the company.
-        Checks traditional_db_manager if company exists there, otherwise self.db / db_manager.
+        Checks primary self.db first if company exists there, otherwise traditional_db_manager.
         Returns: (target_db, canonical_company_id, is_traditional)
         """
         cid = str(company_id or "").strip()
         if not cid:
             raise ValueError("Company context is required. Missing company identifier.")
 
-        # 1. Check traditional database if it exists
+        # 1. Check primary db (Fast Billing)
+        try:
+            actual_id = resolve_cached_company_id(self.db, cid)
+            return self.db, actual_id, False
+        except ValueError:
+            pass
+
+        # 2. Check traditional database if it exists
         try:
             from db.traditional_database import traditional_db_manager
             trad_mgr = DatabaseManager(database_url=traditional_db_manager.database_url)
@@ -75,9 +82,8 @@ class PurchaseService:
         except Exception as e:
             logger.debug(f"PurchaseService traditional db check note: {e}")
 
-        # 2. Check primary db (PostgreSQL or configured self.db)
-        actual_id = resolve_cached_company_id(self.db, cid)
-        return self.db, actual_id, False
+        # If not found anywhere, raise ValueError as required by security contracts
+        raise ValueError(f"Invalid company context: '{cid}' not found.")
 
     def _resolve_company_id(self, company_id: Optional[str]) -> str:
         """Resolve company UUID whether passed UUID or company code with in-memory caching."""
@@ -88,6 +94,58 @@ class PurchaseService:
         target_db = db or self.db
         return get_cached_default_branch_id(target_db, company_id)
 
+    def _resolve_godown_id(
+        self,
+        company_id: str,
+        requested_godown_id: Optional[str],
+        db: Optional[DatabaseManager] = None
+    ) -> Optional[str]:
+        """
+        Safely resolves a godown ID for purchase voucher creation/updates.
+        - If an explicit godown ID is provided, validates that it exists in the company's godowns.
+          Raises ValueError if invalid, preventing foreign key violations or silent fabrication.
+        - If no godown ID is provided, checks if an existing default godown exists for the company.
+        - If no registered godowns exist for the company, returns None (NULL), preserving foreign key integrity.
+        """
+        target_db = db or self.db
+        req_id = str(requested_godown_id).strip() if requested_godown_id else ""
+        try:
+            with target_db.get_connection() as conn:
+                cursor = conn.cursor()
+                if req_id:
+                    cursor.execute(
+                        "SELECT id FROM godowns WHERE company_id = ? AND id = ? LIMIT 1;",
+                        (company_id, req_id)
+                    )
+                    row = cursor.fetchone()
+                    if row:
+                        return row["id"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+                    raise ValueError(
+                        f"Selected Godown/Location '{req_id}' is invalid or does not exist for this company."
+                    )
+
+                # No explicit godown passed: select existing default godown if one exists
+                cursor.execute("""
+                    SELECT id FROM godowns
+                    WHERE company_id = ?
+                    ORDER BY is_default DESC, created_at ASC
+                    LIMIT 1;
+                """, (company_id,))
+                row = cursor.fetchone()
+                if row:
+                    return row["id"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+
+                return None
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.debug(f"Godown resolution exception: {e}")
+            if req_id:
+                raise ValueError(
+                    f"Selected Godown/Location '{req_id}' is invalid or does not exist for this company."
+                )
+            return None
+
     def get_next_purchase_voucher_number(self, company_id: str, series: str = "Main") -> str:
         """
         Advisory preview of next sequential internal purchase voucher number e.g. PUR-000001.
@@ -96,12 +154,16 @@ class PurchaseService:
         target_db, actual_comp_id, is_trad = self._get_db_and_company_id(company_id)
         with target_db.get_connection() as conn:
             cursor = conn.cursor()
+            rows = []
             # 1. Check highest committed number in purchase_vouchers
-            cursor.execute("""
-                SELECT vch_no FROM purchase_vouchers
-                WHERE company_id = ?;
-            """, (actual_comp_id,))
-            rows = cursor.fetchall()
+            try:
+                cursor.execute("""
+                    SELECT vch_no FROM purchase_vouchers
+                    WHERE company_id = ?;
+                """, (actual_comp_id,))
+                rows = cursor.fetchall()
+            except Exception:
+                pass
             max_num = 0
             for r in rows:
                 num_str = "".join(ch for ch in str(r["vch_no"]) if ch.isdigit())
@@ -136,8 +198,11 @@ class PurchaseService:
                     eff_seq = max(next_num, start_num)
                     candidate_no = voucher_numbering_service.format_voucher_number(vch_cfg, eff_seq, financial_year="2026-2027", branch_code="BR01")
                     while True:
-                        cursor.execute("SELECT id FROM purchase_vouchers WHERE company_id = ? AND vch_no = ?;", (actual_comp_id, candidate_no))
-                        if not cursor.fetchone():
+                        try:
+                            cursor.execute("SELECT id FROM purchase_vouchers WHERE company_id = ? AND vch_no = ?;", (actual_comp_id, candidate_no))
+                            if not cursor.fetchone():
+                                return candidate_no
+                        except Exception:
                             return candidate_no
                         eff_seq += 1
                         candidate_no = voucher_numbering_service.format_voucher_number(vch_cfg, eff_seq, financial_year="2026-2027", branch_code="BR01")
@@ -275,11 +340,8 @@ class PurchaseService:
         except Exception:
             pass
 
-        # Default standard storage locations if none explicitly registered
-        return [
-            {"id": "GODOWN-MAIN", "code": "MAIN", "name": "Main Store", "is_default": 1},
-            {"id": "GODOWN-01", "code": "G01", "name": "Godown 1 (Bulk Storage)", "is_default": 0}
-        ]
+        # Returns empty list if none explicitly registered to avoid fabricating nonexistent foreign keys
+        return []
 
     def calculate_purchase_taxes_and_landed_costs(
         self,
@@ -310,45 +372,52 @@ class PurchaseService:
         is_interstate = (company_state.lower() != supplier_state.strip().lower())
 
         calculated_items = []
-        gross_subtotal = Decimal("0")
-        total_discount = Decimal("0")
-        taxable_total = Decimal("0")
-        cgst_total = Decimal("0")
-        sgst_total = Decimal("0")
-        igst_total = Decimal("0")
-        total_qty_sum = Decimal("0")
+        gross_subtotal = Decimal("0.00")
+        total_discount = Decimal("0.00")
+        taxable_total = Decimal("0.00")
+        cgst_total = Decimal("0.00")
+        sgst_total = Decimal("0.00")
+        igst_total = Decimal("0.00")
+        total_qty_sum = Decimal("0.00")
 
-        # First pass: calculate gross, discounts, taxable amounts and taxes
+        # First pass: calculate gross, discounts, taxable amounts and taxes using ROUND_HALF_UP per line
         for idx, it in enumerate(raw_items, start=1):
             name = (it.get("name") or it.get("item_name") or f"Item {idx}").strip()
             item_id = it.get("id") or it.get("item_id")
             barcode = it.get("barcode") or it.get("alias") or ""
-            qty = Decimal(str(it.get("qty") or 1.0))
-            free_qty = Decimal(str(it.get("free_qty") or 0.0))
+            qty = to_decimal(it.get("qty"), "1.0")
+            free_qty = to_decimal(it.get("free_qty"), "0.0")
             unit = it.get("unit") or "Pcs."
-            rate = Decimal(str(it.get("purchase_rate") or it.get("rate") or it.get("price") or it.get("cost_rate") or 0.0))
-            disc_pct = Decimal(str(it.get("discount_percent") or it.get("discount_pct") or 0.0))
-            tax_rate = Decimal(str(it.get("tax_rate") if it.get("tax_rate") is not None else 18.0))
+            raw_rate = (
+                it.get("purchase_rate") if it.get("purchase_rate") is not None else
+                it.get("rate") if it.get("rate") is not None else
+                it.get("price") if it.get("price") is not None else
+                it.get("cost_rate")
+            )
+            rate = to_decimal(raw_rate, "0.0")
+            raw_disc = it.get("discount_percent") if it.get("discount_percent") is not None else it.get("discount_pct")
+            disc_pct = to_decimal(raw_disc, "0.0")
+            tax_rate = to_decimal(it.get("tax_rate") if it.get("tax_rate") is not None else "18.0")
 
             if qty <= 0 and free_qty <= 0:
                 raise ValueError(f"Line item #{idx} ('{name}') must have quantity greater than zero.")
             if rate < 0:
                 raise ValueError(f"Line item #{idx} ('{name}') cannot have negative purchase rate.")
 
-            gross = rate * qty
-            disc_amt = gross * (disc_pct / Decimal("100"))
-            taxable = gross - disc_amt
-            tax = taxable * (tax_rate / Decimal("100"))
-            line_tot = taxable + tax
+            gross = round_money(rate * qty)
+            disc_amt = round_money(gross * (disc_pct / Decimal("100")))
+            taxable = round_money(gross - disc_amt)
+            tax = round_money(taxable * (tax_rate / Decimal("100")))
+            line_tot = round_money(taxable + tax)
 
             if is_interstate:
-                cgst = Decimal("0")
-                sgst = Decimal("0")
+                cgst = Decimal("0.00")
+                sgst = Decimal("0.00")
                 igst = tax
             else:
-                cgst = (tax / Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                sgst = tax - cgst
-                igst = Decimal("0")
+                cgst = round_money(tax / Decimal("2"))
+                sgst = round_money(tax - cgst)
+                igst = Decimal("0.00")
 
             gross_subtotal += gross
             total_discount += disc_amt
@@ -378,31 +447,37 @@ class PurchaseService:
                 "line_total": float(line_tot),
                 "batch_no": it.get("batch_no") or "",
                 "expiry_date": it.get("expiry_date") or "",
-                "landed_cost": float(rate)  # updated in second pass
+                "landed_cost": float(round_money(rate))  # updated in second pass
             })
 
         # Second pass: Apportion additional expenses (freight, handling) into inventory landed cost
-        dec_add_exp = Decimal(str(additional_expenses or 0.0))
+        dec_add_exp = round_money(to_decimal(additional_expenses, "0.0"))
         for line in calculated_items:
-            line_taxable = Decimal(str(line["taxable_amount"]))
-            effective_qty = Decimal(str(line["qty"])) + Decimal(str(line["free_qty"]))
+            line_taxable = to_decimal(line["taxable_amount"])
+            effective_qty = to_decimal(line["qty"]) + to_decimal(line["free_qty"])
             if taxable_total > 0 and dec_add_exp > 0:
                 expense_share = dec_add_exp * (line_taxable / taxable_total)
             elif len(calculated_items) > 0 and dec_add_exp > 0:
                 expense_share = dec_add_exp / Decimal(str(len(calculated_items)))
             else:
-                expense_share = Decimal("0")
+                expense_share = Decimal("0.00")
 
             if effective_qty > 0:
                 landed_unit_cost = (line_taxable + expense_share) / effective_qty
             else:
-                landed_unit_cost = Decimal(str(line["purchase_rate"]))
-            line["landed_cost"] = float(landed_unit_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                landed_unit_cost = to_decimal(line["purchase_rate"])
+            line["landed_cost"] = float(round_money(landed_unit_cost))
 
-        total_tax = cgst_total + sgst_total + igst_total
-        raw_grand = taxable_total + total_tax + dec_add_exp
-        rounded_grand = raw_grand.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-        round_off = rounded_grand - raw_grand
+        gross_subtotal = round_money(gross_subtotal)
+        total_discount = round_money(total_discount)
+        taxable_total = round_money(taxable_total)
+        cgst_total = round_money(cgst_total)
+        sgst_total = round_money(sgst_total)
+        igst_total = round_money(igst_total)
+        total_tax = round_money(cgst_total + sgst_total + igst_total)
+        raw_grand = round_money(taxable_total + total_tax + dec_add_exp)
+        rounded_grand = round_rupee(raw_grand)
+        round_off = round_money(rounded_grand - raw_grand)
 
         totals = {
             "gross_subtotal": float(gross_subtotal),
@@ -414,7 +489,7 @@ class PurchaseService:
             "total_tax": float(total_tax),
             "additional_expenses": float(dec_add_exp),
             "round_off": float(round_off),
-            "grand_total": float(rounded_grand),
+            "grand_total": float(round_money(rounded_grand)),
             "is_interstate": is_interstate
         }
         return calculated_items, totals
@@ -451,17 +526,20 @@ class PurchaseService:
 
         vch_date = (data.get("vch_date") or data.get("voucher_date") or data.get("vchDate") or datetime.now().strftime("%Y-%m-%d")).strip()
         branch_id = data.get("branch_id") or self._get_default_branch_id(actual_comp_id, db=target_db)
-        godown_id = data.get("godown_id") or "GODOWN-MAIN"
+        godown_id = self._resolve_godown_id(actual_comp_id, data.get("godown_id"), db=target_db)
         series = str(data.get("series") or "Main").strip() or "Main"
         payment_type = (data.get("payment_type") or data.get("payment_mode") or data.get("paymentType") or "CREDIT").strip().upper()
         purchase_type = data.get("purchase_type") or "GST Purchase"
         narration = data.get("narration") or ""
 
-        freight_charges = float(data.get("freight_charges") or data.get("freight") or 0.0)
-        handling_charges = float(data.get("handling_charges") or data.get("handling") or 0.0)
-        additional_expenses = freight_charges + handling_charges
-        if additional_expenses == 0.0 and data.get("additional_expenses"):
-            additional_expenses = float(data.get("additional_expenses"))
+        dec_freight = round_money(to_decimal(data.get("freight_charges") if data.get("freight_charges") is not None else data.get("freight"), "0"))
+        dec_handling = round_money(to_decimal(data.get("handling_charges") if data.get("handling_charges") is not None else data.get("handling"), "0"))
+        dec_add = round_money(dec_freight + dec_handling)
+        if dec_add == Decimal("0.00") and data.get("additional_expenses"):
+            dec_add = round_money(to_decimal(data.get("additional_expenses"), "0"))
+        freight_charges = float(dec_freight)
+        handling_charges = float(dec_handling)
+        additional_expenses = float(dec_add)
 
         is_draft = 1 if data.get("is_draft") else 0
         created_by = data.get("created_by") or "Admin"
@@ -565,8 +643,10 @@ class PurchaseService:
             db=target_db
         )
 
-        amount_paid = float(totals["grand_total"]) if payment_type in ("CASH", "BANK") else float(data.get("amount_paid") or 0.0)
-        outstanding = float(totals["grand_total"]) - amount_paid
+        dec_grand_total = round_money(to_decimal(totals["grand_total"]))
+        dec_paid = dec_grand_total if payment_type in ("CASH", "BANK") else round_money(to_decimal(data.get("amount_paid"), "0"))
+        amount_paid = float(dec_paid)
+        outstanding = float(round_money(dec_grand_total - dec_paid))
 
         vch_id = str(uuid.uuid4())
 
@@ -829,6 +909,7 @@ class PurchaseService:
 
         if not is_draft:
             try:
+                self.inventory_service.invalidate_alerts_cache(actual_comp_id)
                 for line in calculated_items:
                     it_id = line.get("item_id")
                     if it_id:
@@ -899,7 +980,8 @@ class PurchaseService:
 
             vch_no = old_pv["vch_no"]
             branch_id = old_pv["branch_id"] or self._get_default_branch_id(actual_comp_id, db=target_db)
-            godown_id = data.get("godown_id") or old_pv.get("godown_id") or "GODOWN-MAIN"
+            req_godown = data.get("godown_id") if "godown_id" in data else old_pv.get("godown_id")
+            godown_id = self._resolve_godown_id(actual_comp_id, req_godown, db=target_db)
             old_supplier_id = old_pv["supplier_id"]
             old_outstanding = float(old_pv["outstanding_balance"] or 0.0)
 
@@ -987,11 +1069,14 @@ class PurchaseService:
             purchase_type = data.get("purchase_type") or old_pv["purchase_type"] or "GST Purchase"
             narration = data.get("narration") if data.get("narration") is not None else (old_pv["narration"] or "")
 
-            freight_charges = float(data.get("freight_charges") or data.get("freight") or 0.0)
-            handling_charges = float(data.get("handling_charges") or data.get("handling") or 0.0)
-            additional_expenses = freight_charges + handling_charges
-            if additional_expenses == 0.0 and data.get("additional_expenses"):
-                additional_expenses = float(data.get("additional_expenses"))
+            dec_freight = round_money(to_decimal(data.get("freight_charges") if data.get("freight_charges") is not None else data.get("freight"), "0"))
+            dec_handling = round_money(to_decimal(data.get("handling_charges") if data.get("handling_charges") is not None else data.get("handling"), "0"))
+            dec_add = round_money(dec_freight + dec_handling)
+            if dec_add == Decimal("0.00") and data.get("additional_expenses"):
+                dec_add = round_money(to_decimal(data.get("additional_expenses"), "0"))
+            freight_charges = float(dec_freight)
+            handling_charges = float(dec_handling)
+            additional_expenses = float(dec_add)
 
             is_draft = 1 if data.get("is_draft") else 0
             created_by = data.get("created_by") or old_pv["created_by"] or "Admin"
@@ -1009,8 +1094,17 @@ class PurchaseService:
                 db=target_db
             )
 
-            amount_paid = float(totals["grand_total"]) if payment_type in ("CASH", "BANK") else float(data.get("amount_paid") or 0.0)
-            outstanding = float(totals["grand_total"]) - amount_paid
+            dec_grand_total = round_money(to_decimal(totals["grand_total"]))
+            if payment_type in ("CASH", "BANK"):
+                dec_paid = dec_grand_total
+            elif data.get("amount_paid") is not None:
+                dec_paid = round_money(to_decimal(data.get("amount_paid"), "0"))
+            elif data.get("paid_amount") is not None:
+                dec_paid = round_money(to_decimal(data.get("paid_amount"), "0"))
+            else:
+                dec_paid = round_money(to_decimal(old_pv["amount_paid"], "0"))
+            amount_paid = float(dec_paid)
+            outstanding = float(round_money(dec_grand_total - dec_paid))
 
             # 6. Update Purchase Voucher header
             cursor.execute("""
@@ -1492,13 +1586,9 @@ class PurchaseService:
             """)
             params.extend([st, st, st])
 
-        if from_date and from_date.strip():
-            query_clauses.append("pv.vch_date >= ?")
-            params.append(from_date.strip())
-
-        if to_date and to_date.strip():
-            query_clauses.append("pv.vch_date <= ?")
-            params.append(to_date.strip())
+        from services.reporting_service import normalize_to_iso_date
+        iso_from = normalize_to_iso_date(from_date) if (from_date and from_date.strip()) else None
+        iso_to = normalize_to_iso_date(to_date) if (to_date and to_date.strip()) else None
 
         if supplier_id and supplier_id.strip():
             query_clauses.append("pv.supplier_id = ?")
@@ -1514,7 +1604,10 @@ class PurchaseService:
                 query_clauses.append("pv.amount_paid > 0.01 AND pv.outstanding_balance > 0.01")
 
         where_sql = " AND ".join(query_clauses)
-        params.append(limit)
+        fetch_limit = None if (iso_from or iso_to) else limit
+        sql_limit_clause = "LIMIT ?" if fetch_limit is not None else ""
+        if fetch_limit is not None:
+            params.append(fetch_limit)
 
         with target_db.get_connection() as conn:
             cursor = conn.cursor()
@@ -1524,15 +1617,23 @@ class PurchaseService:
                 FROM purchase_vouchers pv
                 LEFT JOIN suppliers s ON s.id = pv.supplier_id
                 WHERE {where_sql}
-                ORDER BY pv.vch_date DESC, pv.created_at DESC
-                LIMIT ?;
+                ORDER BY pv.created_at DESC
+                {sql_limit_clause};
             """, tuple(params))
             results = []
             for r in cursor.fetchall():
                 d = dict(r)
+                if iso_from or iso_to:
+                    canon_date = normalize_to_iso_date(d.get("vch_date") or d.get("created_at"))
+                    if not canon_date:
+                        continue
+                    if iso_from and canon_date < iso_from:
+                        continue
+                    if iso_to and canon_date > iso_to:
+                        continue
                 grand = float(d.get("grand_total") or 0.0)
                 paid = float(d.get("amount_paid") or 0.0)
-                bal = float(d.get("outstanding_balance") or (grand - paid))
+                bal = float(d.get("outstanding_balance") if d.get("outstanding_balance") is not None else (grand - paid))
                 if bal <= 0.01:
                     pay_status = "PAID"
                 elif paid > 0.01 and bal > 0.01:
@@ -1542,7 +1643,14 @@ class PurchaseService:
                 d["payment_status"] = pay_status
                 d["tax_amount"] = float(d.get("cgst_amount") or 0.0) + float(d.get("sgst_amount") or 0.0) + float(d.get("igst_amount") or 0.0)
                 results.append(_sanitize_record(d))
-            return results
+            results.sort(
+                key=lambda row: (
+                    normalize_to_iso_date(row.get("vch_date")) or str(row.get("vch_date") or ""),
+                    str(row.get("created_at") or ""),
+                ),
+                reverse=True,
+            )
+            return results[:limit]
 
     def get_purchase_voucher_details(self, company_id: str, voucher_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves complete purchase voucher with line items and landed cost."""
@@ -1597,37 +1705,241 @@ class PurchaseService:
             res["tax_amount"] = float(res.get("cgst_amount") or 0.0) + float(res.get("sgst_amount") or 0.0) + float(res.get("igst_amount") or 0.0)
             return _sanitize_record(res)
 
+    def _verify_adhoc_authorization(self, conn, company_id: str, data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        """Verifies that an ad-hoc purchase return has manager or administrator authorization."""
+        role = (data.get("role") or data.get("role_name") or "").strip().lower()
+        auth_user = (data.get("authorized_by") or data.get("authorizing_user") or data.get("user_id") or data.get("username") or "").strip()
+
+        if role in ("administrator", "manager", "store manager", "admin"):
+            return True, auth_user or "Administrator"
+
+        if auth_user:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT username, role_name FROM users
+                WHERE (company_id = ? OR company_id IS NULL)
+                  AND (id = ? OR UPPER(username) = ?);
+            """, (company_id, auth_user, auth_user.upper()))
+            u_row = cursor.fetchone()
+            if u_row:
+                u_role = (u_row["role_name"] or "").strip().lower()
+                if u_role in ("administrator", "manager", "store manager", "admin"):
+                    return True, u_row["username"]
+        return False, None
+
     def create_purchase_return(
         self,
         company_id: str,
         data: Dict[str, Any]
     ) -> Dict[str, Any]:
         """
-        Records a Purchase Return (Debit Note).
-        - Validates against original purchase voucher
+        Records a Purchase Return (Debit Note) with cumulative return quantity enforcement.
+        - Validates against original purchase voucher, company, branch, and supplier context
+        - Enforces that cumulative return quantities do not exceed original purchased quantities
+        - Requires manager/admin authorization and audit logging for ad-hoc returns
         - Decreases stock from authoritative inventory
         - Reverses supplier balance and accounts payable
         - Posts reversal journal entry
         """
         target_db, actual_comp_id, is_trad = self._get_db_and_company_id(company_id)
-        orig_vch_id = data.get("original_voucher_id")
-        orig_vch = self.get_purchase_voucher_details(actual_comp_id, orig_vch_id) if orig_vch_id else None
 
-        supplier_name = data.get("supplier_name") or (orig_vch.get("supplier_name") if orig_vch else "")
-        supplier_id = data.get("supplier_id") or (orig_vch.get("supplier_id") if orig_vch else None)
-        orig_supp_inv = data.get("original_supplier_inv_no") or (orig_vch.get("supplier_invoice_no") if orig_vch else "")
+        orig_vch_id = str(data.get("original_voucher_id") or data.get("voucher_id") or "").strip()
+        orig_supp_inv = str(data.get("original_supplier_inv_no") or data.get("supplier_invoice_no") or "").strip()
+        return_type = str(data.get("return_type") or "").strip().upper()
+        is_explicit_adhoc = (return_type == "ADHOC" or data.get("is_adhoc") is True)
+        has_orig_ref = bool(orig_vch_id or orig_supp_inv)
+
+        if is_explicit_adhoc and has_orig_ref:
+            raise ValueError(f"Invalid ad-hoc return: Ad-hoc returns cannot specify an original invoice reference ('{orig_vch_id or orig_supp_inv}').")
+
+        is_adhoc = is_explicit_adhoc or (not has_orig_ref)
+
         vch_date = data.get("vch_date") or datetime.now().strftime("%Y-%m-%d")
-        branch_id = data.get("branch_id") or (orig_vch.get("branch_id") if orig_vch else self._get_default_branch_id(actual_comp_id, db=target_db))
-        reason = data.get("reason") or "Defective / Return Goods"
+        branch_id = data.get("branch_id") or self._get_default_branch_id(actual_comp_id, db=target_db)
+        supplier_id = data.get("supplier_id")
+        supplier_name = data.get("supplier_name") or ""
+        reason = (data.get("reason") or "Defective / Return Goods").strip()
         items = data.get("items") or []
 
         if not items:
             raise ValueError("Purchase return must specify at least one return line item.")
 
         ret_id = str(uuid.uuid4())
-        # Generate return voucher number
         with target_db.get_connection() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+            except Exception:
+                pass
             cursor = conn.cursor()
+
+            # -------------------------------------------------------------
+            # 1. INVOICE-LINKED VALIDATION & CUMULATIVE QUANTITY ENFORCEMENT
+            # -------------------------------------------------------------
+            orig_vch = None
+            line_allocations = []
+            if not is_adhoc:
+                # 1.1 Strict purchase voucher lookup
+                cursor.execute("""
+                    SELECT pv.* FROM purchase_vouchers pv
+                    WHERE (pv.id = ? OR pv.vch_no = ? OR pv.supplier_invoice_no = ?);
+                """, (orig_vch_id or orig_supp_inv, orig_vch_id or orig_supp_inv, orig_supp_inv or orig_vch_id))
+                pv_row = cursor.fetchone()
+                if not pv_row:
+                    raise ValueError(f"Referenced purchase voucher '{orig_vch_id or orig_supp_inv}' not found for company '{company_id}'.")
+
+                orig_vch = dict(pv_row)
+                if orig_vch["company_id"] != actual_comp_id:
+                    raise ValueError(f"Referenced purchase voucher '{orig_vch['vch_no']}' belongs to a different company.")
+
+                if branch_id and orig_vch.get("branch_id") and branch_id != orig_vch.get("branch_id"):
+                    raise ValueError(f"Referenced purchase voucher '{orig_vch['vch_no']}' belongs to branch '{orig_vch.get('branch_id')}', which does not match return branch '{branch_id}'.")
+
+                if supplier_id and orig_vch.get("supplier_id") and supplier_id != orig_vch.get("supplier_id"):
+                    raise ValueError(f"Supplier mismatch: Return supplier does not match original purchase voucher supplier.")
+
+                if orig_vch.get("is_cancelled"):
+                    raise ValueError(f"Cannot process return against cancelled purchase voucher '{orig_vch['vch_no']}'.")
+
+                if orig_vch.get("is_draft"):
+                    raise ValueError(f"Cannot process return against draft purchase voucher '{orig_vch['vch_no']}'.")
+
+                orig_vch_id = orig_vch["id"]
+                orig_supp_inv = orig_vch.get("supplier_invoice_no") or orig_vch.get("vch_no")
+                supplier_id = supplier_id or orig_vch.get("supplier_id")
+                supplier_name = supplier_name or orig_vch.get("supplier_name") or ""
+                branch_id = branch_id or orig_vch.get("branch_id")
+
+                # 1.2 Fetch original purchase voucher line items
+                cursor.execute("""
+                    SELECT id, voucher_id, item_id, sn, item_name, qty, unit, purchase_rate, tax_rate
+                    FROM purchase_voucher_items
+                    WHERE voucher_id = ?
+                    ORDER BY sn ASC;
+                """, (orig_vch_id,))
+                orig_lines = [dict(r) for r in cursor.fetchall()]
+                if not orig_lines:
+                    raise ValueError(f"Original purchase voucher '{orig_vch['vch_no']}' contains no line items.")
+
+                # 1.3 Fetch previously returned items from finalized (non-cancelled) purchase returns
+                cursor.execute("""
+                    SELECT pri.id, pri.return_id, pri.item_id, pri.sn, pri.qty
+                    FROM purchase_returns pr
+                    JOIN purchase_return_items pri ON pri.return_id = pr.id
+                    WHERE pr.company_id = ? AND pr.original_voucher_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM audit_logs al
+                          WHERE al.entity_id = pr.id AND al.action IN ('CANCEL', 'CANCELLED', 'REJECT', 'DRAFT')
+                      );
+                """, (actual_comp_id, orig_vch_id))
+                prev_return_items = [dict(r) for r in cursor.fetchall()]
+
+                # Inspect audit_logs for line allocations
+                audit_allocations = {}
+                try:
+                    cursor.execute("""
+                        SELECT al.entity_id, al.details
+                        FROM audit_logs al
+                        JOIN purchase_returns pr ON pr.id = al.entity_id
+                        WHERE pr.company_id = ? AND pr.original_voucher_id = ?
+                          AND al.action = 'PURCHASE_RETURN'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM audit_logs al2
+                              WHERE al2.entity_id = pr.id AND al2.action IN ('CANCEL', 'CANCELLED', 'REJECT', 'DRAFT')
+                          );
+                    """, (actual_comp_id, orig_vch_id))
+                    for a_r in cursor.fetchall():
+                        try:
+                            d = json.loads(a_r["details"])
+                            for alloc in d.get("line_allocations", []):
+                                lid = alloc.get("original_line_id")
+                                if lid:
+                                    audit_allocations[lid] = audit_allocations.get(lid, 0.0) + float(alloc.get("qty") or 0.0)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+                previously_returned_by_line = {}
+                for ol in orig_lines:
+                    lid = ol["id"]
+                    if lid in audit_allocations:
+                        previously_returned_by_line[lid] = audit_allocations[lid]
+                    else:
+                        matched_qty = sum(
+                            float(pri["qty"]) for pri in prev_return_items
+                            if pri["item_id"] == ol["item_id"] and (pri["sn"] == ol["sn"] or len(orig_lines) == 1)
+                        )
+                        previously_returned_by_line[lid] = matched_qty
+
+                remaining_qty_by_line = {
+                    ol["id"]: max(0.0, float(ol["qty"]) - previously_returned_by_line.get(ol["id"], 0.0))
+                    for ol in orig_lines
+                }
+
+                # 1.4 Validate requested return items against remaining returnable quantities
+                for idx, it in enumerate(items, start=1):
+                    ret_qty = float(it.get("qty") or 0.0)
+                    if ret_qty <= 0:
+                        raise ValueError(f"Return quantity for item '{it.get('name') or idx}' must be greater than zero.")
+
+                    req_line_id = it.get("original_line_id") or it.get("line_id")
+                    req_sn = it.get("original_sn") or it.get("sn")
+                    item_id = it.get("item_id") or it.get("id")
+
+                    matched_line = None
+                    if req_line_id:
+                        matched_line = next((l for l in orig_lines if l["id"] == str(req_line_id)), None)
+                        if not matched_line:
+                            raise ValueError(f"Original purchase invoice line '{req_line_id}' not found on purchase voucher '{orig_vch['vch_no']}'.")
+                    elif req_sn is not None:
+                        try:
+                            req_sn_int = int(req_sn)
+                            matched_line = next((l for l in orig_lines if l["sn"] == req_sn_int), None)
+                        except (ValueError, TypeError):
+                            pass
+
+                    if not matched_line and item_id:
+                        matched_line = next((l for l in orig_lines if l["item_id"] == item_id and remaining_qty_by_line[l["id"]] > 0), None)
+                        if not matched_line:
+                            matched_line = next((l for l in orig_lines if l["item_id"] == item_id), None)
+
+                    if not matched_line:
+                        item_desc = it.get("name") or item_id or f"Line {idx}"
+                        raise ValueError(f"Item '{item_desc}' does not match any item on original purchase voucher '{orig_vch['vch_no']}'.")
+
+                    line_id = matched_line["id"]
+                    rem = remaining_qty_by_line[line_id]
+                    if ret_qty > rem + 1e-6:
+                        raise ValueError(
+                            f"Return quantity {ret_qty} for item '{matched_line['item_name']}' exceeds remaining returnable quantity {rem:.2f} on purchase voucher '{orig_vch['vch_no']}'."
+                        )
+
+                    remaining_qty_by_line[line_id] -= ret_qty
+                    line_allocations.append({
+                        "original_line_id": line_id,
+                        "sn": matched_line["sn"],
+                        "item_id": matched_line["item_id"],
+                        "qty": ret_qty
+                    })
+                    it["matched_sn"] = matched_line["sn"]
+                    it["matched_line_id"] = line_id
+            else:
+                # -------------------------------------------------------------
+                # 2. AD-HOC RETURN AUTHORIZATION & CONTROLS
+                # -------------------------------------------------------------
+                if orig_vch_id or orig_supp_inv:
+                    raise ValueError(f"Invalid original invoice reference '{orig_vch_id or orig_supp_inv}'. Ad-hoc returns cannot specify an unverified invoice reference.")
+
+                is_auth, auth_user = self._verify_adhoc_authorization(conn, actual_comp_id, data)
+                if not is_auth:
+                    raise PermissionError("Ad-hoc purchase returns require authorization by an Administrator or Manager.")
+
+                if not reason or reason == "Defective / Return Goods":
+                    raise ValueError("A documented reason/justification is required for ad-hoc returns.")
+
+            # -------------------------------------------------------------
+            # 3. GENERATE SEQUENTIAL VOUCHER NUMBER
+            # -------------------------------------------------------------
             cnt = 0
             try:
                 cursor.execute("SELECT COUNT(id) FROM purchase_returns WHERE company_id = ?;", (actual_comp_id,))
@@ -1655,27 +1967,43 @@ class PurchaseService:
             except Exception:
                 vch_no = f"PR-{str(cnt).zfill(6)}"
 
-            total_taxable = Decimal("0")
-            total_cgst = Decimal("0")
-            total_sgst = Decimal("0")
-            total_igst = Decimal("0")
-            total_grand = Decimal("0")
+            orig_igst = float(orig_vch.get("igst_amount") or 0.0) if orig_vch else 0.0
+            is_interstate = bool(data.get("is_interstate") or orig_igst > 0.0)
+
+            total_taxable = Decimal("0.00")
+            total_cgst = Decimal("0.00")
+            total_sgst = Decimal("0.00")
+            total_igst = Decimal("0.00")
+            total_grand = Decimal("0.00")
 
             calculated_items = []
             for idx, it in enumerate(items, start=1):
                 item_id = it.get("item_id") or it.get("id")
                 name = it.get("name") or it.get("item_name") or f"Item {idx}"
-                qty = Decimal(str(it.get("qty") or 1.0))
-                rate = Decimal(str(it.get("rate") or it.get("purchase_rate") or 0.0))
-                tax_rate = Decimal(str(it.get("tax_rate") or 18.0))
+                qty = to_decimal(it.get("qty"), "1.0")
+                raw_rate = it.get("rate") if it.get("rate") is not None else it.get("purchase_rate")
+                rate = to_decimal(raw_rate, "0.0")
+                disc_pct = to_decimal(it.get("discount_percent") if it.get("discount_percent") is not None else it.get("discount_pct"), "0.0")
+                tax_rate = to_decimal(it.get("tax_rate") if it.get("tax_rate") is not None else "18.0")
 
-                taxable = rate * qty
-                tax = taxable * (tax_rate / Decimal("100"))
-                line_tot = taxable + tax
+                gross = round_money(rate * qty)
+                disc_amt = round_money(gross * (disc_pct / Decimal("100")))
+                taxable = round_money(gross - disc_amt)
+                tax = round_money(taxable * (tax_rate / Decimal("100")))
+                if is_interstate:
+                    cgst = Decimal("0.00")
+                    sgst = Decimal("0.00")
+                    igst = tax
+                else:
+                    cgst = round_money(tax / Decimal("2"))
+                    sgst = round_money(tax - cgst)
+                    igst = Decimal("0.00")
+                line_tot = round_money(taxable + tax)
 
                 total_taxable += taxable
-                total_cgst += tax / Decimal("2")
-                total_sgst += tax / Decimal("2")
+                total_cgst += cgst
+                total_sgst += sgst
+                total_igst += igst
                 total_grand += line_tot
 
                 calculated_items.append({
@@ -1686,8 +2014,16 @@ class PurchaseService:
                     "rate": float(rate),
                     "tax_rate": float(tax_rate),
                     "tax_amount": float(tax),
-                    "line_total": float(line_tot)
+                    "line_total": float(line_tot),
+                    "sn": it.get("matched_sn", idx),
+                    "original_line_id": it.get("matched_line_id")
                 })
+
+            total_taxable = round_money(total_taxable)
+            total_cgst = round_money(total_cgst)
+            total_sgst = round_money(total_sgst)
+            total_igst = round_money(total_igst)
+            total_grand = round_money(total_grand)
 
             # Insert Purchase Return Header
             try:
@@ -1698,8 +2034,10 @@ class PurchaseService:
                         reason, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """, (
-                    ret_id, actual_comp_id, branch_id, vch_no, orig_vch_id,
-                    orig_supp_inv, vch_date, supplier_id, supplier_name,
+                    ret_id, actual_comp_id, branch_id, vch_no,
+                    orig_vch_id if not is_adhoc else None,
+                    orig_supp_inv if not is_adhoc else None,
+                    vch_date, supplier_id, supplier_name,
                     reason, float(total_taxable), float(total_cgst), float(total_sgst),
                     float(total_igst), float(total_grand)
                 ))
@@ -1716,7 +2054,7 @@ class PurchaseService:
                             tax_rate, tax_amount, line_total
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """, (
-                        str(uuid.uuid4()), ret_id, item_id, idx, it["name"],
+                        str(uuid.uuid4()), ret_id, item_id, it["sn"], it["name"],
                         qty, it["unit"], it["rate"], it["tax_rate"], it["tax_amount"], it["line_total"]
                     ))
                 except Exception as e:
@@ -1786,22 +2124,60 @@ class PurchaseService:
                     VALUES (?, ?, 'Purchase Returns Account', 0.0, ?, 'Goods returned to vendor');
                 """, (str(uuid.uuid4()), journal_id, float(total_taxable)))
 
-                if total_cgst > 0:
+                if total_cgst > Decimal("0.00"):
                     cursor.execute("""
                         INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                         VALUES (?, ?, 'Input CGST Reversal', 0.0, ?, 'Reversal of Input Tax Credit');
                     """, (str(uuid.uuid4()), journal_id, float(total_cgst)))
-                if total_sgst > 0:
+                if total_sgst > Decimal("0.00"):
                     cursor.execute("""
                         INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
                         VALUES (?, ?, 'Input SGST Reversal', 0.0, ?, 'Reversal of Input Tax Credit');
                     """, (str(uuid.uuid4()), journal_id, float(total_sgst)))
+                if total_igst > Decimal("0.00"):
+                    cursor.execute("""
+                        INSERT INTO journal_entry_lines (id, journal_id, account_name, debit, credit, notes)
+                        VALUES (?, ?, 'Input IGST Reversal', 0.0, ?, 'Reversal of Inter-State Input Tax Credit');
+                    """, (str(uuid.uuid4()), journal_id, float(total_igst)))
             except Exception as e:
                 logger.debug(f"purchase return journal note: {e}")
+
+            # -------------------------------------------------------------
+            # 4. AUDIT TRAIL LOGGING
+            # -------------------------------------------------------------
+            try:
+                audit_id = str(uuid.uuid4())
+                audit_details = {
+                    "return_type": "ADHOC" if is_adhoc else "INVOICE_LINKED",
+                    "voucher_no": vch_no,
+                    "original_voucher_id": orig_vch_id if not is_adhoc else None,
+                    "original_supplier_inv_no": orig_supp_inv if not is_adhoc else None,
+                    "reason": reason,
+                    "initiating_user": data.get("username") or data.get("user_id") or "System",
+                    "authorizing_user": data.get("authorized_by") or data.get("authorizing_user") or ("Administrator" if is_adhoc else None),
+                    "line_allocations": line_allocations if not is_adhoc else [],
+                    "grand_total": float(total_grand),
+                    "timestamp": datetime.now().isoformat()
+                }
+                cursor.execute("PRAGMA table_info(audit_logs);")
+                col_names = [r[1] for r in cursor.fetchall()]
+                if "username" in col_names:
+                    cursor.execute("""
+                        INSERT INTO audit_logs (id, company_id, username, action, entity_type, entity_id, details)
+                        VALUES (?, ?, ?, 'PURCHASE_RETURN', 'PURCHASE_RETURN', ?, ?);
+                    """, (audit_id, actual_comp_id, data.get("username") or "System", ret_id, json.dumps(audit_details)))
+                else:
+                    cursor.execute("""
+                        INSERT INTO audit_logs (id, company_id, user_id, event_type, entity_type, entity_id, payload_json)
+                        VALUES (?, ?, ?, 'PURCHASE_RETURN', 'PURCHASE_RETURN', ?, ?);
+                    """, (audit_id, actual_comp_id, data.get("user_id") or "System", ret_id, json.dumps(audit_details)))
+            except Exception as e:
+                logger.debug(f"purchase return audit_logs note: {e}")
 
             conn.commit()
 
         try:
+            self.inventory_service.invalidate_alerts_cache(actual_comp_id)
             self.inventory_service.evaluate_low_stock_alerts(actual_comp_id)
         except Exception as e:
             logger.debug(f"evaluate_low_stock_alerts after purchase return: {e}")
@@ -1810,6 +2186,10 @@ class PurchaseService:
         return _sanitize_record({
             "return_id": ret_id,
             "vch_no": vch_no,
+            "taxable_amount": float(total_taxable),
+            "cgst_amount": float(total_cgst),
+            "sgst_amount": float(total_sgst),
+            "igst_amount": float(total_igst),
             "grand_total": float(total_grand),
             "items_count": len(calculated_items)
         })
