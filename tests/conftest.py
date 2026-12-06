@@ -23,7 +23,39 @@ if not _test_db_url:
         shutil.copy2(source_db, temp_db)
         os.environ["DATABASE_URL"] = f"sqlite:///{temp_db}"
         from db.database import DatabaseManager
-        DatabaseManager(os.environ["DATABASE_URL"]).run_migrations()
+        _disposable_mgr = DatabaseManager(os.environ["DATABASE_URL"])
+        _disposable_mgr.run_migrations()
+        with _disposable_mgr.get_connection() as _conn:
+            _cur = _conn.cursor()
+            _cur.execute("SELECT id FROM companies WHERE code = 'COMP0001' LIMIT 1;")
+            if not _cur.fetchone():
+                _cid = "3a743bcd-8f9a-4154-a316-509cba3de99a"
+                _cur.execute("""
+                    INSERT OR REPLACE INTO companies (id, code, name, fin_year, gstin, state)
+                    VALUES (?, 'COMP0001', 'ANTI MATRIX', '2026-2027 (1 Yr)', '33AAAPL1234F1Z1', 'Tamilnadu');
+                """, (_cid,))
+                _cur.execute("""
+                    INSERT OR REPLACE INTO branches (id, company_id, code, name, is_default)
+                    VALUES ('br-default-comp1', ?, 'BR01', 'Main Branch', 1);
+                """, (_cid,))
+                from core.security import hash_password
+                _cur.execute("""
+                    INSERT OR REPLACE INTO users (id, company_id, username, password_hash, full_name, role_name, is_active)
+                    VALUES ('usr-admin-comp1', ?, 'A', ?, 'Administrator', 'Administrator', 1);
+                """, (_cid, hash_password("a")))
+                _cur.execute("""
+                    INSERT OR REPLACE INTO company_configs (company_id, vch_start, vch_digits, vch_prefix, allow_negative_stock)
+                    VALUES (?, 1, 4, 'INV-', 1);
+                """, (_cid,))
+                _cur.execute("""
+                    INSERT OR REPLACE INTO items (id, company_id, name, alias, print_name, sales_price, purc_price, op_stock_qty, unit, is_active)
+                    VALUES ('item-spoon-001', ?, 'STAINLESS STEEL SPOON', 'SPOON', 'STAINLESS STEEL SPOON', 50.0, 30.0, 100.0, 'Pcs', 1);
+                """, (_cid,))
+                _cur.execute("""
+                    INSERT OR REPLACE INTO stock_balances (id, company_id, branch_id, item_id, current_qty)
+                    VALUES ('sb-spoon-001', ?, 'br-default-comp1', 'item-spoon-001', 100.0);
+                """, (_cid,))
+                _conn.commit()
     else:
         os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 

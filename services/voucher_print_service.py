@@ -23,7 +23,12 @@ from core.logging_config import logger
 from db.traditional_database import traditional_db_manager
 from db.traditional_models import Company, Branch, Account, SaleInvoice, AuditLog as TraditionalAuditLog
 from services.paper_config_service import paper_config_service
-from services.bill_layout_config_service import bill_layout_service, amount_to_words_inr
+from services.bill_layout_config_service import (
+    bill_layout_service,
+    amount_to_words_inr,
+    resolve_copy_designations,
+    COPY_DESIGNATIONS,
+)
 
 
 class VoucherPrintService:
@@ -697,6 +702,53 @@ class VoucherPrintService:
     # -------------------------------------------------------------------------
     # 2. Print Preview (Integrated with Phase 1 Paper & Phase 2 Layout)
     # -------------------------------------------------------------------------
+    # 1b. Print History Lookup (Read-Only Audit Trail Inspection)
+    # -------------------------------------------------------------------------
+    def get_print_history(
+        self,
+        company_id: str,
+        voucher_type: str,
+        voucher_id: str,
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieves recorded print / reprint history for a voucher from TraditionalAuditLog.
+        Read-only operation used to surface recorded copy designations during reprinting.
+        """
+        history: List[Dict[str, Any]] = []
+        try:
+            self._db_manager.ensure_initialized()
+            with self._db_manager.read_session_scope() as session:
+                stmt = (
+                    select(TraditionalAuditLog)
+                    .where(
+                        and_(
+                            TraditionalAuditLog.company_id == company_id,
+                            TraditionalAuditLog.entity_type == voucher_type,
+                            TraditionalAuditLog.entity_id == voucher_id,
+                            TraditionalAuditLog.event_type.in_(["PRINT_VOUCHER", "REPRINT_VOUCHER"]),
+                        )
+                    )
+                    .order_by(TraditionalAuditLog.created_at.desc())
+                )
+                rows = session.scalars(stmt).all()
+                for row in rows:
+                    try:
+                        payload = json.loads(row.payload_json) if row.payload_json else {}
+                    except Exception:
+                        payload = {}
+                    history.append({
+                        "event_type": row.event_type,
+                        "copies": payload.get("copies", 1),
+                        "copy_designations": payload.get("copy_designations", [COPY_DESIGNATIONS[1]]),
+                        "paper_format": payload.get("paper_format", "a4"),
+                        "printer": payload.get("printer", ""),
+                        "timestamp": row.created_at.isoformat() if row.created_at else "",
+                    })
+        except Exception as e:
+            logger.debug(f"Could not read print history for {voucher_type}/{voucher_id}: {e}")
+        return history
+
+    # -------------------------------------------------------------------------
     def preview_voucher(
         self,
         company_id: str,
@@ -707,15 +759,25 @@ class VoucherPrintService:
         orientation: Optional[str] = None,
         custom_width_mm: Optional[float] = None,
         custom_height_mm: Optional[float] = None,
+        copy_designation: Optional[str] = None,
+        copies: int = 1,
+        copy_designations: Optional[List[str]] = None,
+        extra_copy_designation: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Generates print preview data for the committed voucher using the configured layout
-        and paper specifications.
+        and paper specifications, including exact copy designation(s).
         """
         vch_data = self.get_voucher_record(company_id, voucher_type, voucher_id, billing_mode)
         fmt = (paper_format or "a4").strip().lower()
-
         is_fast = (billing_mode == "fast_billing")
+
+        resolved_labels = resolve_copy_designations(
+            copies=copies,
+            copy_designation=copy_designation,
+            copy_designations=copy_designations,
+            extra_copy_designation=extra_copy_designation,
+        )
 
         if "thermal" in fmt:
             receipt_text = bill_layout_service.format_invoice_thermal(
@@ -723,21 +785,26 @@ class VoucherPrintService:
                 company_id=company_id,
                 voucher_type=voucher_type,
                 paper_format=fmt,
-                is_fast_billing=is_fast
+                is_fast_billing=is_fast,
+                copy_designation=copy_designation,
+                copies=len(resolved_labels),
+                copy_designations=resolved_labels,
             )
             return {
                 "success": True,
                 "format": fmt,
                 "content_type": "text/plain",
                 "preview_text": receipt_text,
-                "voucher_data": vch_data
+                "copies": len(resolved_labels),
+                "copy_designations": resolved_labels,
+                "voucher_data": vch_data,
             }
         else:
-            # Generate temporary preview PDF
             prev_dir = config.DATA_DIR / "previews"
             prev_dir.mkdir(parents=True, exist_ok=True)
             vch_clean = str(vch_data.get("vch_no", "PREV")).replace("/", "_").replace("\\", "_")
-            out_file = prev_dir / f"Preview_{voucher_type}_{vch_clean}_{fmt}.pdf"
+            label_tag = resolved_labels[0].replace(" ", "_") if len(resolved_labels) == 1 else f"{len(resolved_labels)}_COPIES"
+            out_file = prev_dir / f"Preview_{voucher_type}_{vch_clean}_{fmt}_{label_tag}.pdf"
 
             res = bill_layout_service.compile_invoice_pdf(
                 voucher_data=vch_data,
@@ -749,6 +816,9 @@ class VoucherPrintService:
                 orientation=orientation,
                 custom_width_mm=custom_width_mm,
                 custom_height_mm=custom_height_mm,
+                copy_designation=copy_designation,
+                copies=len(resolved_labels),
+                copy_designations=resolved_labels,
             )
             return {
                 "success": True,
@@ -756,7 +826,9 @@ class VoucherPrintService:
                 "orientation": res.get("orientation", orientation or "portrait"),
                 "content_type": "application/pdf",
                 "file_path": str(out_file),
-                "voucher_data": vch_data
+                "copies": len(resolved_labels),
+                "copy_designations": resolved_labels,
+                "voucher_data": vch_data,
             }
 
     # -------------------------------------------------------------------------
@@ -773,12 +845,23 @@ class VoucherPrintService:
         orientation: Optional[str] = None,
         custom_width_mm: Optional[float] = None,
         custom_height_mm: Optional[float] = None,
+        copy_designation: Optional[str] = None,
+        copies: int = 1,
+        copy_designations: Optional[List[str]] = None,
+        extra_copy_designation: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Exports the authoritative voucher document as a PDF to the specified destination."""
         vch_data = self.get_voucher_record(company_id, voucher_type, voucher_id, billing_mode)
         fmt = (paper_format or "a4").strip().lower()
-        if "thermal" in fmt:
-            fmt = "a4"  # Default PDF export to A4 if thermal requested for PDF
+        if fmt not in ("a4", "a5", "custom", "thermal", "thermal-80", "thermal-58"):
+            fmt = "a4"
+
+        resolved_labels = resolve_copy_designations(
+            copies=copies,
+            copy_designation=copy_designation,
+            copy_designations=copy_designations,
+            extra_copy_designation=extra_copy_designation,
+        )
 
         if output_path:
             out_file = Path(output_path)
@@ -786,7 +869,7 @@ class VoucherPrintService:
             exp_dir = config.DATA_DIR / "invoices"
             exp_dir.mkdir(parents=True, exist_ok=True)
             vch_clean = str(vch_data.get("vch_no", "INV")).replace("/", "_").replace("\\", "_")
-            out_file = exp_dir / f"{voucher_type.upper()}_{vch_clean}.pdf"
+            out_file = exp_dir / f"{voucher_type.upper()}_{vch_clean}_{fmt}.pdf"
 
         is_fast = (billing_mode == "fast_billing")
         res = bill_layout_service.compile_invoice_pdf(
@@ -799,6 +882,9 @@ class VoucherPrintService:
             orientation=orientation,
             custom_width_mm=custom_width_mm,
             custom_height_mm=custom_height_mm,
+            copy_designation=copy_designation,
+            copies=len(resolved_labels),
+            copy_designations=resolved_labels,
         )
 
         return {
@@ -806,8 +892,12 @@ class VoucherPrintService:
             "file_path": str(out_file),
             "voucher_number": vch_data["vch_no"],
             "voucher_type": voucher_type,
-            "paper_format": fmt,
-            "orientation": res.get("orientation", orientation or "portrait")
+            "paper_format": res.get("paper_format", fmt),
+            "orientation": res.get("orientation", orientation or "portrait"),
+            "paper_geometry": res.get("paper_geometry"),
+            "layout_metrics": res.get("layout_metrics"),
+            "copies": len(resolved_labels),
+            "copy_designations": resolved_labels,
         }
 
     # -------------------------------------------------------------------------
@@ -826,16 +916,41 @@ class VoucherPrintService:
         orientation: Optional[str] = None,
         custom_width_mm: Optional[float] = None,
         custom_height_mm: Optional[float] = None,
+        copy_designation: Optional[str] = None,
+        copy_designations: Optional[List[str]] = None,
+        extra_copy_designation: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes actual printing for the saved voucher record.
         - Respects Phase 1 default printer and paper specifications.
         - Respects Phase 2 bill layout design.
-        - Processes multiple copies without creating duplicate vouchers or ledger mutations.
-        - Logs audit trail (PRINT_VOUCHER or REPRINT_VOUCHER).
+        - Enforces 3-copy designation rules:
+            Copy 1 = ORIGINAL COPY, Copy 2 = DUPLICATE COPY, Copy 3 = TRIPLICATE COPY.
+            Copies > 3 require an explicit copy designation (never silently invents a label).
+        - For reprinting, uses explicit copy designation selection or existing recorded copy history.
+        - Processes multiple copies without creating duplicate vouchers, consuming sequences,
+          changing stock, or posting ledger entries.
+        - Logs audit trail (PRINT_VOUCHER or REPRINT_VOUCHER) with copy designations.
         """
         vch_data = self.get_voucher_record(company_id, voucher_type, voucher_id, billing_mode)
         copy_count = max(1, min(10, int(copies or 1)))
+        target_entity_id = vch_data.get("id") or voucher_id
+
+        # For reprinting without explicit designation, consult existing recorded copy history
+        effective_copy_designation = copy_designation
+        effective_copy_designations = copy_designations
+        if is_reprint and not copy_designation and not copy_designations and copy_count == 1:
+            prior_history = self.get_print_history(company_id, voucher_type, target_entity_id)
+            if prior_history and prior_history[0].get("copy_designations"):
+                # Reuse the last recorded copy designation rather than guessing from click count
+                effective_copy_designation = prior_history[0]["copy_designations"][0]
+
+        resolved_labels = resolve_copy_designations(
+            copies=copy_count,
+            copy_designation=effective_copy_designation,
+            copy_designations=effective_copy_designations,
+            extra_copy_designation=extra_copy_designation,
+        )
 
         # Determine paper format
         is_fast = (billing_mode == "fast_billing")
@@ -862,7 +977,9 @@ class VoucherPrintService:
                 company_id=company_id,
                 voucher_type=voucher_type,
                 paper_format=fmt,
-                is_fast_billing=is_fast
+                is_fast_billing=is_fast,
+                copies=copy_count,
+                copy_designations=resolved_labels,
             )
         else:
             inv_dir = config.DATA_DIR / "invoices"
@@ -879,14 +996,17 @@ class VoucherPrintService:
                 orientation=orientation,
                 custom_width_mm=custom_width_mm,
                 custom_height_mm=custom_height_mm,
+                copies=copy_count,
+                copy_designations=resolved_labels,
             )
             out_artifact_path = str(out_file)
 
         # Audit Print / Reprint Job
         action_name = "REPRINT_VOUCHER" if is_reprint else "PRINT_VOUCHER"
         action_detail = (
-            f"{'Reprinted' if is_reprint else 'Printed'} {copy_count} copies of {voucher_type} "
-            f"#{vch_data['vch_no']} in {fmt} layout to printer '{selected_printer}'."
+            f"{'Reprinted' if is_reprint else 'Printed'} {copy_count} cop{'y' if copy_count == 1 else 'ies'} "
+            f"({', '.join(resolved_labels)}) of {voucher_type} #{vch_data['vch_no']} "
+            f"in {fmt} layout to printer '{selected_printer}'."
         )
 
         try:
@@ -898,38 +1018,41 @@ class VoucherPrintService:
                     user_id=None,
                     event_type=action_name,
                     entity_type=voucher_type,
-                    entity_id=vch_data.get("id") or voucher_id,
+                    entity_id=target_entity_id,
                     payload_json=json.dumps({
                         "action": action_name,
                         "copies": copy_count,
+                        "copy_designations": resolved_labels,
                         "paper_format": fmt,
                         "printer": selected_printer,
-                        "details": action_detail
-                    })
+                        "details": action_detail,
+                    }),
                 )
                 session.add(audit)
         except Exception as e:
             logger.warning(f"Could not record traditional print audit log: {e}")
 
         logger.info(
-            f"[{action_name}] Processed {copy_count} copies for {voucher_type} #{vch_data['vch_no']} "
-            f"using {fmt} layout on '{selected_printer}'."
+            f"[{action_name}] Processed {copy_count} copies ({', '.join(resolved_labels)}) "
+            f"for {voucher_type} #{vch_data['vch_no']} using {fmt} layout on '{selected_printer}'."
         )
 
         return {
             "success": True,
             "data": {
-                "voucher_id": vch_data.get("id") or voucher_id,
+                "voucher_id": target_entity_id,
                 "voucher_number": vch_data["vch_no"],
                 "voucher_type": voucher_type,
                 "copies": copy_count,
+                "copy_designations": resolved_labels,
                 "paper_format": fmt,
                 "printer": selected_printer,
                 "is_reprint": is_reprint,
                 "file_path": out_artifact_path,
                 "has_thermal_content": bool(thermal_stream),
-                "timestamp": datetime.now().isoformat()
-            }
+                "thermal_stream": thermal_stream,
+                "timestamp": datetime.now().isoformat(),
+            },
         }
 
 

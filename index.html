@@ -1974,6 +1974,23 @@
                 <button type="button" class="btn-copy-step" id="btn-copy-inc">+</button>
                 <span class="copies-hint">Single transaction; duplicates prevented</span>
               </div>
+              <div id="pos-copy-sequence-hint" style="font-size: 10.5px; color: #38bdf8; margin-top: 5px; line-height: 1.35;">
+                Copy 1: ORIGINAL COPY
+              </div>
+            </div>
+
+            <!-- Copy Designation Selection (Three-Copy Printing & Reprint Control) -->
+            <div class="print-setting-group" id="pos-copy-designation-group">
+              <label class="print-setting-label" for="pos-print-copy-designation">Copy Designation</label>
+              <select id="pos-print-copy-designation" class="select-box">
+                <option value="ORIGINAL COPY">ORIGINAL COPY (Copy 1)</option>
+                <option value="DUPLICATE COPY">DUPLICATE COPY (Copy 2)</option>
+                <option value="TRIPLICATE COPY">TRIPLICATE COPY (Copy 3)</option>
+                <option value="CUSTOM">Custom / Additional Copy Label...</option>
+              </select>
+              <div id="pos-extra-copy-wrap" style="display: none; margin-top: 6px;">
+                <input type="text" id="pos-print-extra-copy-label" class="select-box" placeholder="Enter explicit copy label (e.g. EXTRA COPY / OFFICE COPY)" style="width: 100%; box-sizing: border-box;" />
+              </div>
             </div>
 
             <!-- Print Orientation -->
@@ -4256,10 +4273,10 @@
             <span class="config-unsaved-badge" id="config-unsaved-badge" style="display: none;">⚠️ Unsaved Changes</span>
             <span class="config-status-msg" id="config-status-msg" style="display: none;"></span>
           </div>
-          <div class="ribbon-right">
-            <button type="button" class="btn-action" id="btn-config-refresh-printers" title="Discover installed system printers">🔄 Refresh Printers</button>
-            <button type="button" class="btn-action" id="btn-config-test-print" title="Generate test print output">🖨️ Test Print</button>
-            <button type="button" class="btn-action secondary-btn" id="btn-config-reset-default" title="Restore factory defaults for current format">↺ Reset to Default</button>
+          <div class="ribbon-right config-toolbar-actions">
+            <button type="button" class="btn-action secondary-btn" id="btn-config-refresh-printers" title="Discover installed system printers">🔄 Refresh Printers</button>
+            <button type="button" class="btn-action secondary-btn" id="btn-config-test-print" title="Generate test print output">🖨️ Test Print</button>
+            <button type="button" class="btn-action btn-danger-outline" id="btn-config-reset-default" title="Restore factory defaults for current format">↺ Reset to Default</button>
             <button type="button" class="btn-action primary-btn" id="btn-config-save" title="Save paper settings (Ctrl+S)">💾 Save Configuration</button>
             <button type="button" class="ribbon-btn-close" id="btn-config-close" title="Close Configuration">&times;</button>
           </div>
@@ -4413,7 +4430,7 @@
                     </fieldset>
 
                     <fieldset class="group-box" style="margin-top: 12px;">
-                      <legend class="group-title">Layout &amp; Spacing Preferences</legend>
+                      <legend class="group-title">Layout &amp; Spacing</legend>
                       <div class="comp-field-row-split">
                         <div class="split-item">
                           <label for="cfg-a4-header-spacing">Header Spacing (mm)</label>
@@ -4426,7 +4443,11 @@
                           <span class="sub-label">Distance above page footer</span>
                         </div>
                       </div>
-                      <div class="comp-field-row-split" style="margin-top: 8px;">
+                    </fieldset>
+
+                    <fieldset class="group-box" style="margin-top: 12px;">
+                      <legend class="group-title">Printer Settings</legend>
+                      <div class="comp-field-row-split">
                         <div class="split-item">
                           <label for="cfg-a4-printer">Default Printer</label>
                           <select id="cfg-a4-printer" class="select-box printer-select-dropdown">
@@ -4506,7 +4527,7 @@
                     </fieldset>
 
                     <fieldset class="group-box" style="margin-top: 12px;">
-                      <legend class="group-title">Layout &amp; Spacing Preferences</legend>
+                      <legend class="group-title">Layout &amp; Spacing</legend>
                       <div class="comp-field-row-split">
                         <div class="split-item">
                           <label for="cfg-a5-header-spacing">Header Spacing (mm)</label>
@@ -4519,7 +4540,11 @@
                           <span class="sub-label">Distance above page footer</span>
                         </div>
                       </div>
-                      <div class="comp-field-row-split" style="margin-top: 8px;">
+                    </fieldset>
+
+                    <fieldset class="group-box" style="margin-top: 12px;">
+                      <legend class="group-title">Printer Settings</legend>
+                      <div class="comp-field-row-split">
                         <div class="split-item">
                           <label for="cfg-a5-printer">Default Printer</label>
                           <select id="cfg-a5-printer" class="select-box printer-select-dropdown">
@@ -4659,139 +4684,30 @@
                 </form>
               </div>
 
-              <!-- Right Live Preview Column -->
+              <!-- Right Live Preview Column (Shared Real-Invoice Renderer) -->
               <div class="config-preview-column">
                 <div class="config-preview-header">
                   <div class="preview-title-wrap">
                     <span class="preview-title-icon">👁️</span>
-                    <span class="preview-title-text" id="preview-header-title">Live Preview &bull; A4 Portrait</span>
+                    <span class="preview-title-text" id="preview-header-title">Live Invoice Preview &bull; A4 Portrait</span>
+                    <span class="preview-source-pill" id="paper-preview-source-pill">Preview Fixture</span>
                   </div>
                   <div class="preview-meta-wrap">
                     <span class="preview-meta-pill" id="preview-meta-dimensions">210 &times; 297 mm</span>
-                    <span class="preview-meta-pill" id="preview-meta-margins">M: 10, 10, 10, 10 mm</span>
+                    <span class="preview-meta-pill" id="preview-meta-margins">M: T10, B10, L10, R10 mm</span>
+                    <div class="header-zoom-strip" style="background: #0f172a; border-color: #475569;">
+                      <button type="button" class="btn-header-zoom" id="btn-paper-zoom-out" title="Zoom Out" style="color: #f1f5f9;">-</button>
+                      <span class="header-zoom-label" id="paper-zoom-lvl" style="color: #f1f5f9; font-size: 11px;">65%</span>
+                      <button type="button" class="btn-header-zoom" id="btn-paper-zoom-in" title="Zoom In" style="color: #f1f5f9;">+</button>
+                    </div>
+                    <button type="button" class="btn-action secondary-btn btn-preview-refresh" id="btn-paper-refresh-preview" title="Reload invoice preview">🔄 Refresh</button>
                   </div>
                 </div>
 
                 <div class="config-preview-viewport" id="config-preview-viewport">
-                  
-                  <!-- SHEET PREVIEW CONTAINER (FOR A4 & A5) -->
-                  <div class="sheet-preview-wrapper" id="sheet-preview-wrapper">
-                    <div class="sheet-paper-element" id="sheet-paper-element">
-                      <!-- Visual margin boundary guidelines -->
-                      <div class="sheet-margin-box" id="sheet-margin-box">
-                        <div class="sheet-test-header">
-                          <div class="sheet-brand-title">ANTI-MATRIX BILLING ERP</div>
-                          <div class="sheet-doc-type" id="sheet-doc-type">NEUTRAL TEST LAYOUT &bull; A4</div>
-                          <div class="sheet-rule-line"></div>
-                        </div>
-
-                        <div class="sheet-test-body" id="sheet-test-body">
-                          <div class="sheet-meta-grid">
-                            <div><strong>Ref:</strong> TEST-SPEC-001</div>
-                            <div><strong>Date:</strong> 15-Nov-2026</div>
-                            <div><strong>Format:</strong> <span id="sheet-preview-fmt-lbl">A4 Standard</span></div>
-                            <div><strong>Orientation:</strong> <span id="sheet-preview-orient-lbl">Portrait</span></div>
-                          </div>
-
-                          <div class="sheet-test-table">
-                            <div class="sheet-th-row">
-                              <span style="flex: 0.5;">#</span>
-                              <span style="flex: 3;">Alignment &amp; Margin Indicator</span>
-                              <span style="flex: 1; text-align: right;">Scale</span>
-                              <span style="flex: 1; text-align: right;">Status</span>
-                            </div>
-                            <div class="sheet-tr-row">
-                              <span style="flex: 0.5;">1</span>
-                              <span style="flex: 3;">Top &amp; Left Margin Visual Boundary</span>
-                              <span style="flex: 1; text-align: right;" id="sheet-scale-lbl">100%</span>
-                              <span style="flex: 1; text-align: right; color: #16a34a; font-weight: 700;">PASS</span>
-                            </div>
-                            <div class="sheet-tr-row">
-                              <span style="flex: 0.5;">2</span>
-                              <span style="flex: 3;">Right &amp; Bottom Dimension Verification</span>
-                              <span style="flex: 1; text-align: right;">1.00</span>
-                              <span style="flex: 1; text-align: right; color: #16a34a; font-weight: 700;">PASS</span>
-                            </div>
-                            <div class="sheet-tr-row">
-                              <span style="flex: 0.5;">3</span>
-                              <span style="flex: 3;">Header &amp; Footer Spacing Offset</span>
-                              <span style="flex: 1; text-align: right;">1.00</span>
-                              <span style="flex: 1; text-align: right; color: #16a34a; font-weight: 700;">PASS</span>
-                            </div>
-                          </div>
-
-                          <div class="sheet-test-summary">
-                            <div class="summary-line"><span>Horizontal Printable:</span> <strong id="sheet-print-w-lbl">190 mm</strong></div>
-                            <div class="summary-line"><span>Vertical Printable:</span> <strong id="sheet-print-h-lbl">277 mm</strong></div>
-                            <div class="summary-line total"><span>Dimensional Check:</span> <strong style="color: #059669;">VALIDATED</strong></div>
-                          </div>
-                        </div>
-
-                        <div class="sheet-test-footer" id="sheet-test-footer">
-                          <div class="sheet-rule-line"></div>
-                          <div class="sheet-footer-content">
-                            <span>Anti-Matrix ERP Paper Configuration Preview</span>
-                            <span id="sheet-preview-page-no">Page 1 of 1</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                  <div id="paper-invoice-preview-canvas" class="shared-preview-canvas">
+                    <!-- Rendered dynamically by SharedInvoiceRenderer (identical to Billing Preview & PDF) -->
                   </div>
-
-                  <!-- CONTINUOUS THERMAL RECEIPT PREVIEW CONTAINER -->
-                  <div class="thermal-receipt-wrapper" id="thermal-receipt-wrapper" style="display: none;">
-                    <div class="thermal-receipt-sheet" id="thermal-receipt-sheet">
-                      <div class="thermal-receipt-cut-top"></div>
-                      <div class="thermal-receipt-content" id="thermal-receipt-content">
-                        <div class="thermal-header-center">*** ANTI-MATRIX BILLING ***</div>
-                        <div class="thermal-sub-center" id="thermal-width-headline">THERMAL RECEIPT PREVIEW (80mm)</div>
-                        <div class="thermal-divider-dashed">--------------------------------</div>
-                        <div class="thermal-row-meta">
-                          <span>Date: 15-Nov-2026</span>
-                          <span>Time: 14:30</span>
-                        </div>
-                        <div class="thermal-row-meta">
-                          <span>Paper Width:</span>
-                          <strong id="thermal-w-lbl">80 mm</strong>
-                        </div>
-                        <div class="thermal-row-meta">
-                          <span>Printable Width:</span>
-                          <strong id="thermal-pw-lbl">72 mm</strong>
-                        </div>
-                        <div class="thermal-divider-dashed">--------------------------------</div>
-                        <div class="thermal-sample-items" id="thermal-sample-items">
-                          <div class="thermal-item-row">
-                            <span class="t-name">Test Pattern Item 01</span>
-                            <span class="t-qty">1.0</span>
-                            <span class="t-amt">OK</span>
-                          </div>
-                          <div class="thermal-item-row">
-                            <span class="t-name">Margin Boundary Check</span>
-                            <span class="t-qty">1.0</span>
-                            <span class="t-amt">OK</span>
-                          </div>
-                          <div class="thermal-item-row">
-                            <span class="t-name">Character Alignment</span>
-                            <span class="t-qty">1.0</span>
-                            <span class="t-amt">OK</span>
-                          </div>
-                        </div>
-                        <div class="thermal-divider-double">================================</div>
-                        <div class="thermal-row-total">
-                          <span>TOTAL CHECK:</span>
-                          <strong style="color: #047857;">PASS</strong>
-                        </div>
-                        <div class="thermal-divider-double">================================</div>
-                        <div class="thermal-density-note" id="thermal-density-lbl">Print Density: Normal &bull; Font: 10pt</div>
-                        <div class="thermal-footer-center">*** THANK YOU FOR SHOPPING ***</div>
-                        <div class="thermal-cut-line" id="thermal-cut-indicator">
-                          <span>- - - - - - [ AUTOMATIC CUT ] - - - - - -</span>
-                        </div>
-                      </div>
-                      <div class="thermal-receipt-cut-bottom"></div>
-                    </div>
-                  </div>
-
                 </div>
               </div>
             </div>
@@ -4832,7 +4748,7 @@
                       <option value="style_config">Styling &amp; Fonts</option>
                       <option value="all">↺ All to Defaults</option>
                     </select>
-                    <button type="button" class="btn-action secondary-btn" id="btn-layout-reset-action" title="Reset selected section or all">Reset</button>
+                    <button type="button" class="btn-action btn-danger-outline" id="btn-layout-reset-action" title="Reset selected section or all">↺ Reset</button>
                   </div>
                   <button type="button" class="btn-action primary-btn" id="btn-layout-save" title="Save Layout (Ctrl+S)">💾 Save Layout</button>
                 </div>
@@ -4850,51 +4766,73 @@
                   <!-- 1. Header & Logo Accordion -->
                   <div class="layout-acc-card" id="acc-header">
                     <div class="layout-acc-header" data-target="acc-header">
-                      <span class="layout-acc-title">🏢 Company Header &amp; Logo</span>
+                      <span class="layout-acc-title">🏢 Company Header, Logo &amp; Copy Designation</span>
                       <span class="layout-acc-chevron">▼</span>
                     </div>
                     <div class="layout-acc-body">
                       <div class="layout-row-field">
                         <label><input type="checkbox" id="chk-hdr-comp-name" checked> Show Company Name</label>
+                        <div style="display: flex; gap: 4px; align-items: center;">
+                          <span style="font-size: 10px;">Size:</span>
+                          <input type="number" id="input-hdr-comp-font-size" value="15" min="10" max="24" style="width: 48px;" title="Company Name Font Size (pt)">
+                        </div>
                       </div>
                       <div class="layout-row-field">
-                        <label><input type="checkbox" id="chk-hdr-logo"> Enable Company Logo</label>
+                        <span>Header Alignment:</span>
+                        <select id="sel-hdr-alignment">
+                          <option value="center" selected>Centered (Recommended)</option>
+                          <option value="left">Left Aligned</option>
+                          <option value="right">Right Aligned</option>
+                        </select>
+                      </div>
+                      <div class="layout-row-field">
+                        <label><input type="checkbox" id="chk-hdr-logo"> Enable Company Logo (PNG/JPG/JPEG)</label>
                         <div style="display: flex; gap: 4px; align-items: center;">
-                          <input type="file" id="file-hdr-logo" accept="image/*" style="display: none;">
+                          <input type="file" id="file-hdr-logo" accept=".png,.jpg,.jpeg,image/png,image/jpeg" style="display: none;">
                           <button type="button" class="btn-action secondary-btn" id="btn-hdr-upload-logo" style="font-size: 10px; padding: 3px 8px;">Upload Logo</button>
                           <button type="button" class="btn-action secondary-btn" id="btn-hdr-remove-logo" style="font-size: 10px; padding: 3px 6px; display: none;">&times;</button>
                         </div>
                       </div>
                       <div id="wrap-hdr-logo-props" style="display: none; background: #f8fafc; padding: 8px; border-radius: 6px; border: 1px dashed #cbd5e1; gap: 8px; flex-direction: column;">
                         <div style="display: flex; align-items: center; gap: 8px;">
-                          <img id="img-hdr-logo-thumb" src="" alt="Logo Preview" style="max-height: 36px; max-width: 60px; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px; background: #fff;">
+                          <img id="img-hdr-logo-thumb" src="" alt="Logo Preview" style="max-height: 40px; max-width: 68px; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px; background: #fff;">
                           <div style="display: flex; flex-direction: column; gap: 4px; flex: 1;">
                             <div class="layout-row-field">
                               <span>Position:</span>
                               <select id="sel-hdr-logo-pos">
-                                <option value="left">Left Aligned</option>
+                                <option value="left">Upper-Left (Standard GST)</option>
                                 <option value="center">Centered</option>
                                 <option value="right">Right Aligned</option>
                               </select>
                             </div>
                             <div class="layout-row-field">
-                              <span>Size (W &times; H mm):</span>
+                              <span>Max Box (W &times; H mm):</span>
                               <div style="display: flex; gap: 4px;">
-                                <input type="number" id="input-hdr-logo-w" value="30" min="10" max="100" style="width: 50px;">
-                                <input type="number" id="input-hdr-logo-h" value="20" min="10" max="100" style="width: 50px;">
+                                <input type="number" id="input-hdr-logo-w" value="30" min="10" max="100" style="width: 50px;" title="Aspect ratio preserved">
+                                <input type="number" id="input-hdr-logo-h" value="20" min="10" max="100" style="width: 50px;" title="Aspect ratio preserved">
                               </div>
                             </div>
                           </div>
                         </div>
+                        <span style="font-size: 9.5px; color: #64748b;">Original aspect ratio is preserved automatically (no stretching).</span>
+                      </div>
+                      <div class="layout-row-field" style="margin-top: 4px;">
+                        <label><input type="checkbox" id="chk-hdr-gstin" checked> Show Actual GSTIN</label>
+                        <select id="sel-hdr-gstin-pos" style="width: 145px;">
+                          <option value="below_logo" selected>Below Logo (Left)</option>
+                          <option value="adjacent_logo">Adjacent to Logo</option>
+                          <option value="header_center">Centered Header</option>
+                        </select>
                       </div>
                       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px;">
                         <label><input type="checkbox" id="chk-hdr-address" checked> Business Address</label>
+                        <label><input type="checkbox" id="chk-hdr-city-pin" checked> City, State &amp; PIN</label>
                         <label><input type="checkbox" id="chk-hdr-phone" checked> Phone Number</label>
                         <label><input type="checkbox" id="chk-hdr-email" checked> Email Address</label>
                         <label><input type="checkbox" id="chk-hdr-website" checked> Website</label>
-                        <label><input type="checkbox" id="chk-hdr-gstin" checked> Company GSTIN</label>
                         <label><input type="checkbox" id="chk-hdr-state" checked> State &amp; Code</label>
                         <label><input type="checkbox" id="chk-hdr-reg" checked> PAN / Reg Details</label>
+                        <label><input type="checkbox" id="chk-hdr-copy-designation" checked> Copy Designation</label>
                       </div>
                       <div class="layout-row-field" style="margin-top: 4px;">
                         <span>Custom Tagline:</span>
@@ -4903,10 +4841,10 @@
                     </div>
                   </div>
 
-                  <!-- 2. Invoice Metadata Accordion -->
+                  <!-- 2. Invoice Metadata & Parties Accordion -->
                   <div class="layout-acc-card" id="acc-info">
                     <div class="layout-acc-header" data-target="acc-info">
-                      <span class="layout-acc-title">📄 Invoice Title &amp; Parties</span>
+                      <span class="layout-acc-title">📄 Invoice Info, Transport &amp; Parties</span>
                       <span class="layout-acc-chevron">▼</span>
                     </div>
                     <div class="layout-acc-body">
@@ -4932,15 +4870,27 @@
                           <input type="text" id="input-inv-ref-no-lbl" value="Ref No" style="width: 80px;">
                         </div>
                       </div>
+                      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; border-top: 1px dashed #e2e8f0; padding-top: 6px; margin-top: 4px;">
+                        <label><input type="checkbox" id="chk-inv-reverse-charge" checked> Reverse Charge</label>
+                        <label><input type="checkbox" id="chk-inv-gr-rr" checked> GR/RR Number</label>
+                        <label><input type="checkbox" id="chk-inv-transport" checked> Transport Name</label>
+                        <label><input type="checkbox" id="chk-inv-vehicle" checked> Vehicle Number</label>
+                        <label><input type="checkbox" id="chk-inv-station" checked> Station / Delivery</label>
+                        <label><input type="checkbox" id="chk-inv-hide-empty" checked> Hide Empty Optional</label>
+                      </div>
                       <div style="border-top: 1px dashed #e2e8f0; padding-top: 6px; margin-top: 4px;">
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 4px;">
+                          <label><input type="checkbox" id="chk-inv-billed-to" checked> Show BILLED TO</label>
+                          <label><input type="checkbox" id="chk-inv-shipped-to" checked> Show SHIPPED TO</label>
+                        </div>
                         <div class="layout-row-field">
                           <label><input type="checkbox" id="chk-inv-party-name" checked> Party / Customer Name</label>
                           <input type="text" id="input-inv-party-lbl" value="Customer (Billed To)" style="width: 150px;">
                         </div>
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px;">
                           <label><input type="checkbox" id="chk-inv-party-address" checked> Party Address</label>
-                          <label><input type="checkbox" id="chk-inv-party-gstin" checked> Party GSTIN</label>
-                          <label><input type="checkbox" id="chk-inv-party-state" checked> State &amp; Place of Supply</label>
+                          <label><input type="checkbox" id="chk-inv-party-gstin" checked> Party GSTIN/UIN</label>
+                          <label><input type="checkbox" id="chk-inv-party-state" checked> State &amp; Code</label>
                           <label><input type="checkbox" id="chk-inv-party-contact" checked> Contact Info</label>
                         </div>
                       </div>
@@ -4950,20 +4900,25 @@
                   <!-- 3. Product Table Columns Accordion -->
                   <div class="layout-acc-card" id="acc-columns">
                     <div class="layout-acc-header" data-target="acc-columns">
-                      <span class="layout-acc-title">📊 Product Table Columns (16 Columns)</span>
+                      <span class="layout-acc-title">📊 Product Table Columns</span>
                       <span class="layout-acc-chevron">▼</span>
                     </div>
                     <div class="layout-acc-body">
                       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 11px;">
                         <span style="font-weight: 600; color: #475569;">Reorder &amp; customize:</span>
                         <div style="display: flex; gap: 8px; align-items: center;">
-                          <span>Header BG:</span>
-                          <input type="color" id="input-tbl-header-bg" value="#1e40af" style="width: 24px; height: 22px; padding: 0; border: none; cursor: pointer;">
-                          <span>Text:</span>
-                          <input type="color" id="input-tbl-header-color" value="#ffffff" style="width: 24px; height: 22px; padding: 0; border: none; cursor: pointer;">
+                          <span>Color Mode:</span>
+                          <select id="sel-layout-color-mode" style="font-size: 11px; padding: 2px 4px; border: 1px solid #cbd5e1; border-radius: 4px;">
+                            <option value="monochrome" selected>Black &amp; White (Printer-Friendly)</option>
+                            <option value="color">Full Color</option>
+                          </select>
+                          <span id="lbl-tbl-header-bg" style="display: none;">Header BG:</span>
+                          <input type="color" id="input-tbl-header-bg" value="#ffffff" style="width: 24px; height: 22px; padding: 0; border: none; cursor: pointer; display: none;">
+                          <span id="lbl-tbl-header-color" style="display: none;">Text:</span>
+                          <input type="color" id="input-tbl-header-color" value="#000000" style="width: 24px; height: 22px; padding: 0; border: none; cursor: pointer; display: none;">
                         </div>
                       </div>
-                      <!-- 16 Columns Container -->
+                      <!-- Columns Container -->
                       <div class="columns-config-container" id="columns-config-container">
                         <!-- Populated dynamically via JS -->
                       </div>
@@ -4978,12 +4933,15 @@
                     </div>
                     <div class="layout-acc-body">
                       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                        <label><input type="checkbox" id="chk-tot-tax-summary" checked> Tax Summary Table</label>
                         <label><input type="checkbox" id="chk-tot-subtotal" checked> Subtotal</label>
                         <label><input type="checkbox" id="chk-tot-discount" checked> Discount Total</label>
                         <label><input type="checkbox" id="chk-tot-taxable" checked> Taxable Amount</label>
                         <label><input type="checkbox" id="chk-tot-cgst" checked> CGST Breakdown</label>
                         <label><input type="checkbox" id="chk-tot-sgst" checked> SGST Breakdown</label>
                         <label><input type="checkbox" id="chk-tot-igst" checked> IGST Breakdown</label>
+                        <label><input type="checkbox" id="chk-tot-cess" checked> Cess (if applicable)</label>
+                        <label><input type="checkbox" id="chk-tot-total-tax" checked> Total Tax</label>
                         <label><input type="checkbox" id="chk-tot-roundoff" checked> Round-Off</label>
                         <label><input type="checkbox" id="chk-tot-grandtotal" checked> Grand Total</label>
                         <label><input type="checkbox" id="chk-tot-words" checked> Amount in Words</label>
@@ -4994,41 +4952,71 @@
                     </div>
                   </div>
 
-                  <!-- 5. Footer, Bank & Signatures Accordion -->
+                  <!-- 5. Footer, Bank, Terms & Signatures Accordion -->
                   <div class="layout-acc-card" id="acc-footer">
                     <div class="layout-acc-header" data-target="acc-footer">
-                      <span class="layout-acc-title">✍️ Footer, Bank &amp; Signatures</span>
+                      <span class="layout-acc-title">✍️ Footer, Bank, Terms &amp; Signatures</span>
                       <span class="layout-acc-chevron">▼</span>
                     </div>
                     <div class="layout-acc-body">
-                      <div class="layout-row-field" style="flex-direction: column; align-items: flex-start;">
-                        <label><input type="checkbox" id="chk-ftr-terms" checked> Terms &amp; Conditions</label>
-                        <textarea id="txt-ftr-terms" rows="2">1. Goods once sold will not be taken back.
-2. Interest @ 18% p.a. charged after due date.
-3. Subject to local jurisdiction.</textarea>
+                      <!-- Editable & Reorderable Numbered Terms & Conditions -->
+                      <div class="layout-row-field" style="flex-direction: column; align-items: stretch; gap: 6px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                          <label><input type="checkbox" id="chk-ftr-terms" checked> Terms &amp; Conditions (Editable &amp; Reorderable)</label>
+                          <button type="button" class="btn-action secondary-btn" id="btn-add-term-row" style="font-size: 10px; padding: 2px 8px;">+ Add Condition</button>
+                        </div>
+                        <div id="terms-list-editor" style="display: flex; flex-direction: column; gap: 4px;">
+                          <!-- Populated dynamically via JS -->
+                        </div>
+                        <textarea id="txt-ftr-terms" rows="2" style="display: none;"></textarea>
                       </div>
-                      <div style="border-top: 1px dashed #e2e8f0; padding-top: 6px;">
+                      <!-- Bank Details -->
+                      <div style="border-top: 1px dashed #e2e8f0; padding-top: 6px; margin-top: 6px;">
                         <div class="layout-row-field">
-                          <label><input type="checkbox" id="chk-ftr-bank" checked> Bank &amp; UPI Details</label>
+                          <label><input type="checkbox" id="chk-ftr-bank" checked> Bank Details (hidden when empty)</label>
                         </div>
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px;">
-                          <input type="text" id="input-ftr-bank-name" placeholder="Bank Name (e.g. HDFC Bank)">
+                          <input type="text" id="input-ftr-bank-name" placeholder="Bank Name">
+                          <input type="text" id="input-ftr-acc-holder" placeholder="Account Holder Name">
                           <input type="text" id="input-ftr-acc-no" placeholder="Account Number">
                           <input type="text" id="input-ftr-ifsc" placeholder="IFSC Code">
-                          <input type="text" id="input-ftr-upi" placeholder="UPI ID / VPA">
+                          <input type="text" id="input-ftr-bank-branch" placeholder="Branch Name">
+                          <input type="text" id="input-ftr-upi" placeholder="UPI ID (Optional)">
                         </div>
                       </div>
-                      <div class="layout-row-field" style="margin-top: 4px;">
+                      <!-- Customer Notes -->
+                      <div class="layout-row-field" style="margin-top: 6px;">
                         <label><input type="checkbox" id="chk-ftr-notes" checked> Customer Notes</label>
-                        <input type="text" id="input-ftr-notes" value="Thank you for your business!" style="width: 220px;">
+                        <input type="text" id="input-ftr-notes" value="Thank you for your business!" style="width: 210px;">
                       </div>
-                      <div style="border-top: 1px dashed #e2e8f0; padding-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                      <!-- Signature Settings -->
+                      <div style="border-top: 1px dashed #e2e8f0; padding-top: 6px; margin-top: 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                        <label><input type="checkbox" id="chk-ftr-receiver-sig" checked> Receiver's Signature</label>
                         <label><input type="checkbox" id="chk-ftr-signatory" checked> Authorized Signatory</label>
-                        <label><input type="checkbox" id="chk-ftr-seal" checked> Company Seal Box</label>
+                        <label><input type="checkbox" id="chk-ftr-seal"> Company Seal Box</label>
                       </div>
                       <div class="layout-row-field" style="margin-top: 4px;">
                         <span>Signatory Title:</span>
                         <input type="text" id="input-ftr-signatory-title" value="Authorized Signatory" style="width: 180px;">
+                      </div>
+                      <div class="layout-row-field" style="margin-top: 4px;">
+                        <span>Signature Image:</span>
+                        <div style="display: flex; gap: 4px; align-items: center;">
+                          <img id="img-ftr-sig-thumb" src="" alt="" style="display: none; max-height: 24px; max-width: 60px; object-fit: contain; border: 1px solid #cbd5e1; background: #fff; padding: 1px;">
+                          <input type="file" id="file-ftr-sig-img" accept=".png,.jpg,.jpeg,image/png,image/jpeg" style="display: none;">
+                          <button type="button" class="btn-action secondary-btn" id="btn-ftr-upload-sig" style="font-size: 10px; padding: 3px 8px;">Upload Signature</button>
+                          <button type="button" class="btn-action secondary-btn" id="btn-ftr-remove-sig" style="font-size: 10px; padding: 3px 6px; display: none;">&times;</button>
+                        </div>
+                      </div>
+                      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px;">
+                        <div class="layout-row-field">
+                          <span>Signing Space (mm):</span>
+                          <input type="number" id="input-ftr-sig-space" value="16" min="6" max="40" style="width: 52px;">
+                        </div>
+                        <div class="layout-row-field">
+                          <span>Footer Spacing (mm):</span>
+                          <input type="number" id="input-ftr-spacing" value="4" min="0" max="25" style="width: 52px;">
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -5038,26 +5026,34 @@
                 <div class="bill-layout-preview-column">
                   <!-- Live Preview Toolbar -->
                   <div class="bill-preview-toolbar">
-                    <div style="display: flex; gap: 6px; align-items: center;">
+                    <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                       <span style="font-size: 11px; font-weight: 700; color: #94a3b8;">Format:</span>
                       <div class="config-format-tabs" style="gap: 4px;">
                         <button type="button" class="btn-format-tab active" id="btn-prev-fmt-a4" data-fmt="a4" style="padding: 4px 10px; font-size: 11px;">A4</button>
                         <button type="button" class="btn-format-tab" id="btn-prev-fmt-a5" data-fmt="a5" style="padding: 4px 10px; font-size: 11px;">A5</button>
                         <button type="button" class="btn-format-tab" id="btn-prev-fmt-thermal" data-fmt="thermal" style="padding: 4px 10px; font-size: 11px;">Thermal</button>
                       </div>
-                      <span style="font-size: 11px; font-weight: 700; color: #94a3b8; margin-left: 8px;">Orientation:</span>
+                      <span style="font-size: 11px; font-weight: 700; color: #94a3b8; margin-left: 6px;">Copy:</span>
+                      <select id="sel-prev-copy-designation" style="font-size: 11px; padding: 3px 6px; background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 4px;">
+                        <option value="ORIGINAL COPY">ORIGINAL COPY</option>
+                        <option value="DUPLICATE COPY">DUPLICATE COPY</option>
+                        <option value="TRIPLICATE COPY">TRIPLICATE COPY</option>
+                      </select>
+                      <span style="font-size: 11px; font-weight: 700; color: #94a3b8; margin-left: 6px;">Orientation:</span>
                       <select id="sel-prev-orientation" style="font-size: 11px; padding: 3px 6px; background: #0f172a; color: #f1f5f9; border: 1px solid #334155; border-radius: 4px;">
                         <option value="portrait">Portrait</option>
                         <option value="landscape">Landscape</option>
                       </select>
                     </div>
                     <div style="display: flex; gap: 6px; align-items: center;">
+                      <span class="preview-source-pill" id="layout-preview-source-pill">Preview Fixture</span>
                       <div class="header-zoom-strip" style="background: #0f172a; border-color: #334155;">
-                        <button type="button" class="btn-header-zoom" id="btn-prev-zoom-out" style="color: #f1f5f9;">-</button>
+                        <button type="button" class="btn-header-zoom" id="btn-prev-zoom-out" title="Zoom Out" style="color: #f1f5f9;">-</button>
                         <span class="header-zoom-label" id="prev-zoom-lvl" style="color: #f1f5f9; font-size: 11px;">80%</span>
-                        <button type="button" class="btn-header-zoom" id="btn-prev-zoom-in" style="color: #f1f5f9;">+</button>
+                        <button type="button" class="btn-header-zoom" id="btn-prev-zoom-in" title="Zoom In" style="color: #f1f5f9;">+</button>
                       </div>
-                      <button type="button" class="btn-action" id="btn-layout-print-sample" title="Generate sample PDF with this design">🖨️ Test Print Invoice</button>
+                      <button type="button" class="btn-action secondary-btn btn-preview-refresh" id="btn-layout-refresh-preview" title="Refresh live invoice preview">🔄 Refresh</button>
+                      <button type="button" class="btn-action secondary-btn" id="btn-layout-print-sample" title="Generate sample PDF with this design">🖨️ Test Print</button>
                     </div>
                   </div>
 
